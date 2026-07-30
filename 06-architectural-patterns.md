@@ -281,8 +281,11 @@ a View interface. Fewer interfaces, and the Jetpack `ViewModel` survives rotatio
 ```mermaid
 classDiagram
     class View {
-        +observe(state)
+        +collect(state)
         +onClick()
+    }
+    class StateFlow~UiState~ {
+        <<observable>>
     }
     class UserViewModel {
         -_state MutableStateFlow
@@ -290,13 +293,15 @@ classDiagram
         +loadUsers()
     }
     class UserRepository
-    View --> UserViewModel : calls events
-    UserViewModel --> View : exposes observable state
+    View --> UserViewModel : calls functions (events up)
+    UserViewModel --> StateFlow~UiState~ : publishes into
+    View ..> StateFlow~UiState~ : subscribes to (state down)
     UserViewModel --> UserRepository : fetches
 ```
 
-*(The arrow ViewModel→View is **not** a direct reference — it's the observable
-stream the View subscribes to.)*
+*(Note there is **no** `ViewModel --> View` arrow. The ViewModel publishes to a
+`StateFlow`; the View subscribes to it. Neither knows the other's type — that's the
+whole point.)*
 
 ### 🤔 The diagram in plain English
 | Box | Who it is |
@@ -385,28 +390,31 @@ sequenceDiagram
     participant DB as Room
     participant N as Retrofit
 
+    Note over VM,DB: on init: VM collects repo.observeUsers() (a Flow)
+    DB-->>R: current cached list
+    R-->>VM: cached list
+    VM-->>V: 🔄 state emitted → list renders (instantly, offline-safe)
     U->>V: taps "Refresh"
-    V->>VM: loadUsers()
-    VM->>VM: _state = copy(loading = true)
-    VM-->>V: 🔄 state emitted → spinner shows
-    VM->>R: getUsers()
-    R->>DB: read cache
-    DB-->>R: cached list
-    R-->>VM: cached list (instant)
-    R->>N: fetch fresh
+    V->>VM: refresh()
+    VM-->>V: 🔄 state(loading = true) → spinner
+    VM->>R: refresh()
+    R->>N: GET /users
     N-->>R: fresh list
-    R->>DB: save
-    DB-->>VM: 🔄 Flow re-emits
-    VM->>VM: _state = copy(loading = false, users = …)
-    VM-->>V: 🔄 state emitted → list renders
+    R->>DB: upsert
+    DB-->>R: Flow re-emits (table invalidated)
+    R-->>VM: fresh list
+    VM-->>V: 🔄 state(loading = false, users = …) → list updates
 ```
 
 **Notice three things this diagram makes obvious:**
 1. **The arrows back to the View are dashed** — the ViewModel *emits state*, it never
    holds a reference to the View. That's why rotation can't leak or crash it.
-2. **The ViewModel never touches Retrofit or Room** — only the Repository does.
-3. **The UI updates twice** (cached first, fresh second) without any extra code,
-   because it observes a stream rather than requesting a snapshot.
+2. **The ViewModel never touches Retrofit or Room** — every arrow goes through the
+   Repository, including the Flow re‑emission.
+3. **The UI updates twice** (cached first, then fresh) because the ViewModel
+   **observes a stream** rather than requesting a one‑off snapshot. That requires the
+   repository to expose a `Flow` (`observeUsers()`) *and* a separate `refresh()` —
+   a plain `suspend getUsers()` would only ever update once.
 
 ### 🔍 Why the ViewModel survives rotation
 
@@ -419,16 +427,19 @@ flowchart TD
     subgraph After["After rotation"]
         A2[Activity #2 - NEW object] --> S
     end
-    S -.survives via<br/>ViewModelStoreOwner.-> S
+    S -.retained by ComponentActivity<br/>as non-configuration state.-> S
 ```
 
-**The flow:** the Activity is destroyed and a brand‑new one is created — but the
-`ViewModelStore` is retained across that swap. The new Activity asks for a
-`UsersViewModel`, gets **the same instance**, and immediately re‑renders the data it
-already had. **No re‑fetch, no flicker, no lost state.**
+**The flow:** the Activity object is destroyed and a brand‑new one created — but
+`ComponentActivity` hands the **`ViewModelStore` to the system as non‑configuration
+instance state**, and the new Activity picks it back up. Asking for a
+`UsersViewModel` returns **the same instance**, with the data it already had.
 
-> ⚠️ But a ViewModel does **not** survive *process death*. For that you need
-> `SavedStateHandle` — see [Memento](05-behavioral-patterns.md#memento).
+> ⚠️ Two caveats worth knowing: this does **not** survive *process death* (use
+> `SavedStateHandle` — see [Memento](05-behavioral-patterns.md#memento)), and whether
+> the user sees zero flicker still depends on your collection logic — e.g. using
+> `stateIn(..., WhileSubscribed(5_000))` so the flow isn't torn down and re‑queried
+> during the rotation gap.
 
 ### ✅ When to use / 🚫 When to avoid
 - ✅ **Almost every modern Android app.** Default choice, works great with Compose.
@@ -768,10 +779,14 @@ flowchart TD
 
 | | UI reads from network | UI reads from DB ✅ |
 |--|----------------------|---------------------|
-| Offline | ❌ blank screen | ✅ shows cached data |
-| Slow network | ❌ spinner | ✅ instant, then updates |
-| Two screens open | ❌ can disagree | ✅ always identical |
+| Offline | ❌ blank screen | ✅ shows whatever is cached |
+| Slow network | ❌ spinner | ✅ cached data first, then updates |
+| Two screens open | ❌ can disagree | ✅ eventually consistent (same source) |
 | Source of truth | ambiguous | exactly one |
+
+> ⚠️ **Two honest caveats:** the cache can be **empty on first launch** (so still
+> design an empty state), and `refresh()` **doesn't call itself** — something has to
+> launch it (screen start, pull‑to‑refresh, or a WorkManager sync).
 
 ```kotlin
 class DefaultUserRepository(private val api: UserApi, private val dao: UserDao) {
@@ -1088,16 +1103,20 @@ Room, because it doesn't depend on it.
 
 ```mermaid
 flowchart TD
-    APP[":app"] --> FA[":feature:users"]
+    APP[":app<br/>composition root"] --> FA[":feature:users"]
     APP --> FB[":feature:orders"]
+    APP --> DATA[":core:data<br/>(wired here only)"]
     FA --> D[":core:domain<br/>pure Kotlin library"]
     FB --> D
-    FA --> DATA[":core:data"]
-    FB --> DATA
     DATA --> D
     DATA --> NET[":core:network"]
     DATA --> DBM[":core:database"]
 ```
+
+> 🔑 **Note where `:core:data` sits.** Feature modules depend on **domain only** — so
+> a feature literally *cannot* import a Room entity or a Retrofit DTO. Only `:app`,
+> the **composition root**, depends on `:core:data`, and its job is simply to bind the
+> implementations to the domain interfaces (via Hilt) at startup.
 
 ```kotlin
 // core/domain/build.gradle.kts — note what's MISSING
@@ -1113,7 +1132,7 @@ dependencies {
 | Layer | May depend on | Must NEVER know about |
 |-------|---------------|------------------------|
 | **Presentation** | Domain | Room, Retrofit, DTOs |
-| **Domain** | *nothing* (pure Kotlin) | Android, UI, DB, network |
+| **Domain** | only platform‑independent libraries (e.g. coroutines) | Android, UI, DB, network |
 | **Data** | Domain | Compose, Activities, ViewModels |
 
 **Two concrete wins this buys you:**

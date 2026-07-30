@@ -67,16 +67,16 @@ Reading a text file gives you **bytes**, but you want **characters**.
 classDiagram
     class Reader {
         <<abstract>>
-        +read() char
+        +read() int
     }
     class InputStreamReader {
         -in InputStream
         -decoder CharsetDecoder
-        +read() char
+        +read() int
     }
     class InputStream {
         <<abstract>>
-        +read() byte
+        +read() int
     }
     class FileInputStream
 
@@ -85,13 +85,18 @@ classDiagram
     InputStreamReader --> InputStream : HAS the byte source
 ```
 
+*(Both `read()` methods return `int`, not `char`/`byte` — the extra range is needed so
+`-1` can signal end‑of‑stream. A `Reader` returns a UTF‑16 code unit.)*
+
 **The flow, step by step:**
 1. Your code wants characters → it calls `reader.read()` (the **Target** API).
 2. `InputStreamReader` (the **Adapter**) receives that call.
-3. Internally it asks the wrapped `FileInputStream` (the **Adaptee**) for **bytes**.
-4. It runs those bytes through a `CharsetDecoder` (e.g. UTF‑8) — **this decoding is
-   the actual "adaptation"**.
-5. It hands your code back a `char`.
+3. Internally it reads **bytes** from the wrapped `FileInputStream` (the **Adaptee**),
+   buffering as needed.
+4. It feeds those bytes through a `CharsetDecoder` (e.g. UTF‑8) — **this decoding is
+   the actual "adaptation"**. One character may need several bytes, so the decoder
+   works incrementally.
+5. It hands your code back a character (as an `int`).
 
 ```kotlin
 val reader = InputStreamReader(FileInputStream("a.txt"), Charsets.UTF_8)
@@ -481,8 +486,8 @@ container is itself a valid child.
 **The flow when a frame is drawn:**
 1. The system calls `draw()` on the **root** view — one call.
 2. If it's a **leaf** (`TextView`), it paints itself and stops.
-3. If it's a **`ViewGroup`**, it paints its background, then **loops over children
-   and calls `draw()` on each** — recursion.
+3. If it's a **`ViewGroup`**, it paints its own background, then `dispatchDraw()`
+   calls `drawChild()` for each child — **recursion down the tree**.
 4. The whole tree renders without anyone writing a type check.
 
 ```
@@ -494,9 +499,10 @@ DecorView                    ← ViewGroup
         └── ImageView        ← leaf
 ```
 
-> 💡 **This is why `measure`/`layout`/`draw` are "expensive when nested"** — each
-> level is another full recursion over the subtree. Composite explains Android's
-> flat‑hierarchy performance advice.
+> 💡 **Each node is visited once per pass, so drawing is roughly linear in the number
+> of views** — but every extra nesting level adds work to `measure`/`layout` too, and
+> some layouts (like nested weighted `LinearLayout`s) measure their children **more
+> than once**. That's where "flatten your hierarchy" advice comes from.
 
 ### 🔍 How Android really does it — `AnimatorSet`
 
@@ -688,8 +694,9 @@ classDiagram
    *Activity's* theme instead of the app's.
 
 That interception is the whole point: **same `Context` API, extra behaviour layered
-on** — and it's exactly why an Activity context is themed while an Application
-context isn't. Different decorators in the chain.
+on** — and it's why an Activity context resolves your *Activity's* theme while the
+application context has no Activity‑specific UI theme to give you. Different
+decorators in the chain.
 
 ### 🔍 How Android really does it — `java.io` streams
 
@@ -896,13 +903,17 @@ classDiagram
 ```
 
 **What that one line actually triggers:**
-1. Check the **memory cache** — hit? show instantly, done.
-2. Check the **disk cache** — hit? decode and show.
-3. Otherwise **download** on a background thread.
-4. **Decode and resize** the bitmap to fit the target `ImageView`.
-5. **Watch the lifecycle** and cancel automatically if the Activity/Fragment dies.
+1. `Glide.with(context)` obtains a `RequestManager` and **registers it with the
+   lifecycle** right away, so the request is cancelled automatically if the screen
+   dies.
+2. Check the **active resources / memory cache** — hit? show instantly, done.
+3. Check the **disk cache** (which holds both decoded resources and original source
+   data) — hit? decode and show.
+4. Otherwise **fetch the source** on a background thread — usually HTTP, but it could
+   be a file, a content URI, or an asset.
+5. **Decode and resize** to fit the target `ImageView`, then display it.
 
-You touch **none** of those five classes. That's a facade: a new, simpler front door
+You touch **none** of those internals. That's a facade: a new, simpler front door
 over a subsystem you'd otherwise have to orchestrate by hand.
 
 ### 🔍 How Android really does it — `ContextCompat`
@@ -1276,13 +1287,18 @@ classDiagram
     Stub_Proxy --> Stub : marshals across the Binder
 ```
 
-**The flow:** the client calls `doWork()` on a local **`Stub.Proxy`**. It packs the
-arguments into a `Parcel`, sends them over the Binder driver, and the **`Stub`** in
-the other process unpacks them and calls the real implementation. The client's code
-looks like a normal local method call — that's the proxy doing its job.
+**The flow:** for a **remote** service the client calls `doWork()` on a local
+**`Stub.Proxy`**. It packs the arguments into a `Parcel`, sends them across the Binder
+driver, and the **`Stub`** in the other process unpacks them (`onTransact`) and calls
+the real implementation. The client's code looks like an ordinary local method call —
+that's the proxy doing its job.
 
-> 🔑 **Remember the direction:** client holds the **Proxy**; the service implements
-> the **Stub**. Many tutorials state this backwards.
+> 🔑 **Remember the direction:** the client holds the **Proxy**; the service
+> implements the **Stub**. Many tutorials state this backwards.
+>
+> ℹ️ **Same‑process shortcut:** `Stub.asInterface(binder)` checks whether the binder is
+> local. If it is, you get the **real implementation directly** — no proxy, no
+> marshalling. The proxy only appears when the call genuinely crosses a process.
 
 ### 🧩 How each Android example maps onto the pattern
 

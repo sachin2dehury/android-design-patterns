@@ -128,7 +128,7 @@ screen automatically:**
 
 ```mermaid
 flowchart TD
-    A[(Room table)] -->|"Flow&lt;List&lt;User&gt;&gt;<br/>emits on ANY change"| B[UserRepository]
+    A[(Room table)] -->|"table invalidation →<br/>re-runs query → emits"| B[UserRepository]
     B -->|.map / .stateIn| C["UserViewModel<br/>StateFlow&lt;UiState&gt;"]
     C -->|collectAsStateWithLifecycle| D[Compose UI]
     C -->|repeatOnLifecycle + collect| E[Fragment / XML UI]
@@ -138,10 +138,15 @@ flowchart TD
 
 **The flow, step by step:**
 1. A background sync (or a user action) **writes a row** to Room.
-2. Room's `Flow` **automatically emits** the new list — you don't call anything.
+2. Room's invalidation tracker notices the **table** changed, **re‑runs your query**,
+   and the `Flow` emits the new list. *(Invalidation is table‑level, not row‑level —
+   any write to that table re‑runs the query.)*
 3. The Repository maps entities → domain models and passes them along.
 4. The ViewModel converts that into UI state with `.stateIn(viewModelScope, …)`.
 5. Every collecting screen **re‑renders**.
+
+*(Note: a Room `Flow` is **cold** — nothing runs until something collects it.
+`stateIn` is what turns it into a hot `StateFlow` the UI can share.)*
 
 ```kotlin
 @Dao interface UserDao {
@@ -160,10 +165,11 @@ class UserViewModel(repo: UserRepository) : ViewModel() {
 }
 ```
 
-> 💡 **Why `WhileSubscribed(5_000)`:** the observer relationship is *live*, so an
-> unwatched Flow would keep querying the DB in the background. This stops collecting
-> 5 seconds after the last observer leaves — long enough to survive a rotation, short
-> enough not to waste battery. That's Observer lifecycle management in one argument.
+> 💡 **Why `WhileSubscribed(5_000)`:** it controls when `stateIn` collects from the
+> upstream Flow. Collection stops 5 seconds after the last subscriber disappears —
+> long enough to bridge a rotation (so you don't re‑query), short enough that a
+> backgrounded screen stops hitting the database. That's Observer lifecycle
+> management in one argument.
 
 ### 🔍 How Android really does it — a click listener
 
@@ -186,6 +192,27 @@ classDiagram
 ```
 `View` stores your listener and calls `onClick()` when tapped. It has no idea whether
 you'll navigate, log, or show a dialog — **that's the decoupling.**
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Subject** (holds state / fires events) | **Observer** | How you subscribe | How you unsubscribe |
+|---|---|---|---|---|
+| `LiveData` | `MutableLiveData` in a ViewModel | your `Observer` lambda | `observe(owner) { }` | **automatic** at `DESTROYED` |
+| `StateFlow` | `MutableStateFlow` in a ViewModel | the collector | `collect { }` | when the coroutine scope cancels |
+| Compose | `StateFlow` / `mutableStateOf` | the composable | `collectAsStateWithLifecycle()` | automatic on leaving composition |
+| Room | the table | your `Flow` collector | return `Flow<T>` from a `@Dao` | scope cancellation |
+| Clicks | a `View` | `OnClickListener` | `setOnClickListener { }` | `setOnClickListener(null)` |
+| Text input | `EditText` | `TextWatcher` | `addTextChangedListener` | `removeTextChangedListener` |
+| System events | the OS | `BroadcastReceiver` | `registerReceiver` | **`unregisterReceiver`** ⚠️ manual |
+| Lifecycle | `Lifecycle` | `DefaultLifecycleObserver` | `lifecycle.addObserver()` | automatic on destroy |
+
+**The test for any row:** the Subject keeps a **list of listeners** it knows nothing
+about, and **pushes** to all of them on change.
+
+> ⚠️ **Read the last two columns together** — the whole risk of Observer on Android is
+> the *unsubscribe*. Modern APIs (`LiveData`, `repeatOnLifecycle`,
+> `collectAsStateWithLifecycle`) automate it; older ones (`BroadcastReceiver`,
+> `TextWatcher`) leak your Activity if you forget.
 
 ### ✅ When to use
 - One change must update **many** interested parties (UI ← data).
@@ -817,43 +844,50 @@ chain.handle("GET /users token=abc")
 
 ### 🔍 How Android really does it — OkHttp interceptors
 
-Every network call in your app passes through a chain. This is the clearest CoR in
-the Android ecosystem:
+Every network call passes through a chain. OkHttp splits it into **interceptors you
+add** and **internal ones it always runs**:
 
 ```mermaid
 flowchart TD
-    A["Your call: api.getUser()"] --> B[LoggingInterceptor]
-    B --> C[AuthInterceptor<br/>adds Bearer token]
-    C --> D[CacheInterceptor]
-    D --> E{"cached & fresh?"}
-    E -->|YES| F["return cached<br/>⛔ chain STOPS here"]
-    E -->|NO| G[RetryInterceptor]
-    G --> H[Network → server]
-    H -.response travels back up.-> D
-    D -.-> C
-    C -.-> B
-    B -.-> A
+    A["Your call: api.getUser()"] --> B["APPLICATION interceptors<br/>(you add these — logging, auth)"]
+    B --> C["RetryAndFollowUpInterceptor"]
+    C --> D["BridgeInterceptor<br/>(adds standard headers)"]
+    D --> E["CacheInterceptor"]
+    E --> F{"cached & fresh?"}
+    F -->|YES| G["return cached<br/>⛔ downstream is SKIPPED"]
+    F -->|NO| H["ConnectInterceptor"]
+    H --> I["NETWORK interceptors<br/>(you add these — see the real wire)"]
+    I --> J["CallServerInterceptor → server"]
+    J -.response unwinds back through<br/>whichever interceptors were entered.-> A
 ```
 
 **The flow, step by step:**
-1. Each interceptor gets the request and decides: **handle it, modify it, or pass it
-   on** via `chain.proceed(request)`.
-2. `AuthInterceptor` *modifies* — it attaches a token, then passes along.
-3. `CacheInterceptor` may **short‑circuit the whole chain** and return early.
-4. If it reaches the end, the request goes to the network.
-5. The response then travels **back up** through every interceptor.
+1. Each interceptor decides: **handle it, modify it, or pass it on** via
+   `chain.proceed(request)`.
+2. Your **application** interceptor attaches an auth token, then passes along.
+3. `CacheInterceptor` (internal) may **short‑circuit** — returning a cached response
+   so everything below it never runs.
+4. If the chain reaches the end, `CallServerInterceptor` writes to the socket.
+5. The response **unwinds back up** through the interceptors that were actually
+   entered.
 
 ```kotlin
 OkHttpClient.Builder()
-    .addInterceptor(LoggingInterceptor())
-    .addInterceptor { chain ->                       // auth
+    .addInterceptor(LoggingInterceptor())        // APPLICATION: always runs once
+    .addInterceptor { chain ->                   // auth
         val req = chain.request().newBuilder()
             .addHeader("Authorization", "Bearer $token")
             .build()
-        chain.proceed(req)          // ← pass down the chain
+        chain.proceed(req)                       // ← pass down the chain
     }
+    .addNetworkInterceptor(WireLogger())         // NETWORK: runs per actual request
     .build()
 ```
+
+> 💡 **Application vs network interceptor:** an *application* interceptor runs **once**
+> per call and doesn't see redirects/retries or cache hits served without the network.
+> A *network* interceptor sits closer to the wire and runs for **each** actual network
+> request — including every redirect.
 
 > 💡 **Why this is CoR and not Decorator:** a decorator *always* adds to the result.
 > A CoR handler may **stop the chain entirely** (the cache hit above) — that ability
@@ -861,27 +895,39 @@ OkHttpClient.Builder()
 
 ### 🔍 How Android really does it — touch event dispatch
 
-Every tap travels down the view tree and then back up. This diagram explains most
-"my click isn't firing" bugs:
+Every gesture recurses **down** the view tree through `dispatchTouchEvent()`, and any
+unconsumed event bubbles **back up**:
 
 ```mermaid
 flowchart TD
-    A[Finger touches screen] --> B[Activity.dispatchTouchEvent]
-    B --> C[ViewGroup.onInterceptTouchEvent]
-    C -->|"returns true = I'll take it"| D["ViewGroup.onTouchEvent<br/>e.g. ScrollView steals the drag"]
-    C -->|"returns false = pass down"| E[Child View.onTouchEvent]
-    E -->|"returns true = consumed"| F[✅ handled, stop]
-    E -->|"returns false = not mine"| G[bubbles back UP to parent]
-    G --> D
+    A[Finger touches screen] --> B["Activity.dispatchTouchEvent()"]
+    B --> C["ViewGroup.dispatchTouchEvent()"]
+    C --> D{"onInterceptTouchEvent()?"}
+    D -->|"true — I'll take the gesture"| E["parent's onTouchEvent()<br/>child gets ACTION_CANCEL"]
+    D -->|false| F["child.dispatchTouchEvent()"]
+    F --> G{"OnTouchListener consumed?"}
+    G -->|true| H[✅ done]
+    G -->|false| I["child.onTouchEvent()<br/>(OnClickListener fires here)"]
+    I -->|true| H
+    I -->|"false — not mine"| J[bubbles back UP to the parent]
+    J --> E
 ```
 
-**The two-phase rule:** the event goes **down** (capture — parents get first refusal
-via `onInterceptTouchEvent`), then **back up** (bubble — the deepest child gets first
-chance to consume it in `onTouchEvent`). Returning `true` anywhere **ends the chain**.
+**The rules that actually matter:**
+1. Dispatch is **recursive `dispatchTouchEvent()` calls**, not DOM‑style
+   capture/bubble.
+2. A parent gets first refusal via `onInterceptTouchEvent()`; a child can block that
+   with `requestDisallowInterceptTouchEvent(true)`.
+3. Inside a view, an **`OnTouchListener` is consulted before `onTouchEvent()`** — and
+   `OnClickListener` fires from within `onTouchEvent()`.
+4. Returning `true` on `ACTION_DOWN` **claims the whole gesture stream** — that view
+   then receives the following `MOVE`/`UP` events.
+5. If a parent intercepts **mid‑gesture**, the child receives **`ACTION_CANCEL`** and
+   stops getting events.
 
 > 💡 **This is why a `Button` inside a `ScrollView` sometimes won't click:** once the
-> ScrollView decides a gesture is a scroll, its `onInterceptTouchEvent` returns
-> `true`, takes over the chain, and the child never sees the rest of the gesture.
+> ScrollView recognises a scroll, its `onInterceptTouchEvent` returns `true`, the
+> button gets `ACTION_CANCEL`, and the click never completes.
 
 ### ✅ When to use
 - Multiple objects may handle a request and the handler isn't known in advance.
@@ -940,10 +986,10 @@ main ingredient" and "add condiments" steps differ per drink.
 classDiagram
     class DataParser {
         <<abstract>>
-        +parseFile()* void
-        +openFile()* void
-        +extractData()* void
-        +closeFile()* void
+        +parseFile() void
+        #openFile()* void
+        #extractData()* void
+        #closeFile()* void
     }
     class CsvParser
     class JsonParser
@@ -951,8 +997,9 @@ classDiagram
     DataParser <|-- JsonParser
 ```
 
-`parseFile()` is the **template method** (final skeleton); the `*` steps are the
-hooks subclasses override.
+`parseFile()` is the **template method** — concrete and fixed (mark it `final` in
+Java, or leave it non‑`open` in Kotlin). Only the `*`‑marked steps are abstract hooks
+subclasses fill in.
 
 ### 🤔 The diagram in plain English
 | Box | Who it is |
@@ -1008,13 +1055,15 @@ sequenceDiagram
     Note over A: ▶ user interacts
     OS->>A: onPause()
     OS->>A: onStop()
-    OS->>A: onDestroy()
+    OS->>A: onDestroy() (not guaranteed)
 ```
+
+*(A **typical** sequence. The OS can kill the process without calling `onDestroy()`
+at all — never put critical persistence there.)*
 
 ```mermaid
 classDiagram
     class Activity {
-        <<abstract>>
         +onCreate(Bundle)
         +onStart()
         +onResume()
@@ -1034,12 +1083,13 @@ classDiagram
 2. It calls the steps **in a fixed order you cannot change** — `onCreate` →
    `onStart` → `onResume`.
 3. At each step, **your override** runs.
-4. `super.onCreate()` matters because the base class does required setup (restoring
-   state, attaching the window) *before* your code runs.
+4. `super.onCreate()` matters because the base class performs required setup (such as
+   restoring saved state and wiring up fragments) — and the framework **verifies you
+   called it**, throwing `SuperNotCalledException` if you don't.
 
 > 💡 **This is why lifecycle bugs happen:** you don't control *when* your code runs.
-> Touch a view in `onCreate` before `setContentView`, or start a coroutine in
-> `onStart` without cancelling in `onStop`, and you've broken the template's contract.
+> Touch a view before `setContentView`, or start a coroutine in `onStart` without
+> cancelling in `onStop`, and you've broken the template's contract.
 
 ### 🔍 How Android really does it — `View`'s draw pipeline
 
@@ -1369,10 +1419,14 @@ editor.text = "Hello World"
 editor.restore(checkpoint)         // back to "Hello"
 ```
 
-### 🔍 How Android really does it — saving state across death
+### 🔍 How Android really does it — saving state
 
-Android can destroy your Activity at any moment (rotation, or a background process
-kill) and later rebuild it. Memento is how the user never notices:
+Android can destroy your Activity (rotation) or your whole **process** (low memory)
+and later rebuild the screen. Memento is how the user never notices — but the two
+cases work differently:
+
+**Case 1 — configuration change (rotation).** The Activity is destroyed and recreated
+immediately, in the same process:
 
 ```mermaid
 sequenceDiagram
@@ -1382,25 +1436,33 @@ sequenceDiagram
     participant OS as System
 
     U->>A: types "hello", scrolls
-    Note over A,OS: 🔄 rotation / low memory
     OS->>A: onSaveInstanceState(bundle)
     A->>B: put text, scroll position
-    B->>OS: system holds the Bundle
     Note over A: ❌ Activity destroyed
     OS->>A: onCreate(savedInstanceState)
     B-->>A: read text, scroll position
     A->>U: screen looks untouched ✅
 ```
 
+**Case 2 — process death.** ⚠️ The key thing beginners get wrong: **Android does not
+call `onSaveInstanceState()` at the moment it kills you.** The snapshot was already
+taken earlier — when your Activity became stoppable (roughly, when you backgrounded
+the app). The kill itself happens **with no lifecycle callbacks at all**; the saved
+`Bundle` is simply handed back if the user returns to a still‑restorable task.
+
 **Which tool for which kind of death:**
 
 | Tool | Survives rotation | Survives process death | Best for |
 |------|:-----------------:|:----------------------:|----------|
 | `ViewModel` | ✅ | ❌ | in‑memory UI state, ongoing work |
-| `SavedStateHandle` | ✅ | ✅ | small critical state (a search query, an ID) |
-| `onSaveInstanceState` | ✅ | ✅ | View‑system state (scroll, text) |
-| `rememberSaveable` | ✅ | ✅ | Compose local state |
+| `SavedStateHandle` | ✅ | ✅ * | small critical state (a search query, an ID) |
+| `onSaveInstanceState` | ✅ | ✅ * | View‑system state (scroll, text) |
+| `rememberSaveable` | ✅ | ✅ * | Compose local state |
 | Room / DataStore | ✅ | ✅ | real user data |
+
+\* **Conditions apply:** the task must still be restorable (not swiped away by the
+user), and the values must be `Parcelable`/`Bundle`‑saveable and **small** — a
+`Bundle` is not a database. Anything large or long‑lived belongs in Room/DataStore.
 
 ```kotlin
 // The modern memento — survives BOTH rotation and process death:
@@ -1411,10 +1473,12 @@ class SearchViewModel(private val handle: SavedStateHandle) : ViewModel() {
 }
 ```
 
-> 💡 **The classic bug this explains:** a plain `ViewModel` field survives rotation
-> but **not** process death — so it works on your dev device and silently loses data
-> for a user who backgrounds the app while low on memory. Test it with
-> *Developer options → Don't keep activities.*
+> 💡 **The classic bug:** a plain `ViewModel` field survives rotation but **not**
+> process death — so it works on your dev device and silently loses data for a user
+> who backgrounds the app while the system is low on memory.
+> **How to test it properly:** background the app, then run
+> `adb shell am kill <your.package>` and reopen it. *(Developer options →
+> "Don't keep activities" only simulates Activity recreation, **not** process death.)*
 
 ### ✅ When to use
 - You need **undo/redo**, snapshots, or checkpoints.

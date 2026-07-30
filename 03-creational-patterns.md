@@ -162,9 +162,12 @@ classDiagram
 val db = AppDatabase.getInstance(context)
 ```
 
-> 💡 **Why it matters:** two `RoomDatabase` instances on the same file means two
-> connection pools fighting over locks — corrupted reads and `SQLiteDatabaseLockedException`.
-> The singleton isn't a style choice here; it's a correctness requirement.
+> 💡 **Why it matters:** SQLite itself coordinates concurrent access, so a second
+> instance won't corrupt your data. But each Room instance carries its **own
+> connection pool and its own invalidation tracker** — so you pay double the memory
+> and, more importantly, **a write through instance A won't notify the observable
+> queries of instance B**. Your `Flow` silently stops updating. That's the real bug,
+> and it's why one instance is strongly recommended.
 
 ### 🔍 How Android really does it — Hilt's `@Singleton` (the better way)
 
@@ -542,6 +545,10 @@ classDiagram
 ```kotlin
 class MyFactory(private val repo: UserRepository) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        // ALWAYS check — the contract says throw if you can't build this type:
+        require(modelClass.isAssignableFrom(UserViewModel::class.java)) {
+            "Unknown ViewModel class: ${modelClass.name}"
+        }
         @Suppress("UNCHECKED_CAST")
         return UserViewModel(repo) as T      // ← the factory method you override
     }
@@ -549,6 +556,12 @@ class MyFactory(private val repo: UserRepository) : ViewModelProvider.Factory {
 
 val vm = ViewModelProvider(this, MyFactory(repo))[UserViewModel::class.java]
 ```
+
+> ℹ️ **Modern API note:** newer Jetpack versions prefer the
+> `create(modelClass, extras: CreationExtras)` overload (it carries things like
+> `SavedStateHandle`). The `Class<T>`‑only overload above still works and is the
+> clearest illustration of the pattern. In practice **Hilt's `@HiltViewModel`
+> generates this factory for you**, so you rarely write one by hand.
 
 **Why a Factory Method and not a Simple Factory:** the decision isn't made by a
 `when` inside a library function — it's made by **which subclass/implementation you
@@ -869,7 +882,7 @@ classDiagram
         +build() Notification
     }
     class Notification {
-        <<immutable result>>
+        <<the built result>>
     }
     class NotificationManager
 
@@ -879,10 +892,11 @@ classDiagram
 ```
 
 **The flow, step by step:**
-1. `NotificationCompat.Builder(context, CHANNEL_ID)` — only the **two required**
-   values go in the constructor.
+1. `NotificationCompat.Builder(context, CHANNEL_ID)` — the **two mandatory** values go
+   in the constructor. *(On API 26+ that channel must already exist, and you still
+   need `setSmallIcon()` for the notification to post.)*
 2. Each `.setX()` stores a value **and returns the same builder**, so calls chain.
-3. `.build()` validates and assembles the final immutable `Notification`.
+3. `.build()` assembles the final `Notification` from everything you configured.
 4. You hand that to `NotificationManager`.
 
 ```kotlin
@@ -914,9 +928,9 @@ flowchart LR
     E --> F["Retrofit<br/>(immutable, thread-safe)"]
 ```
 
-The payoff is **immutability**: once built, a `Retrofit` instance is safe to share
-across your whole app from any thread — precisely because nothing can mutate it after
-`build()`. To change one setting you call `retrofit.newBuilder()`, which copies the
+The payoff is **immutable configuration**: once built, a `Retrofit` instance is safe
+to share across your whole app from any thread, because its setup can't be changed
+afterwards. To vary one setting you call `retrofit.newBuilder()`, which copies the
 config into a fresh builder rather than mutating the original.
 
 ### ✅ When to use
@@ -1285,18 +1299,20 @@ The best way to understand DI is to see the **whole graph** Hilt builds for you:
 
 ```mermaid
 flowchart TD
-    subgraph SC["SingletonComponent (lives as long as the app)"]
-        R["Retrofit<br/>@Provides @Singleton"]
-        DB["AppDatabase<br/>@Provides @Singleton"]
+    subgraph SC["SingletonComponent (app process)"]
+        R["Retrofit — @Singleton"]
+        DB["AppDatabase — @Singleton"]
         API["UserApi"]
         DAO["UserDao"]
-        REPO["UserRepository<br/>@Inject constructor"]
+        REPO["UserRepository<br/>@Inject constructor (unscoped:<br/>a new one per injection)"]
     end
-    subgraph VMC["ViewModelComponent (lives with the ViewModel)"]
-        VM["UserViewModel<br/>@HiltViewModel"]
-    end
-    subgraph AC["Activity"]
-        ACT["UserActivity<br/>@AndroidEntryPoint"]
+    subgraph ARC["ActivityRetainedComponent (survives rotation)"]
+        subgraph VMC["ViewModelComponent"]
+            VM["UserViewModel — @HiltViewModel"]
+        end
+        subgraph AC["ActivityComponent"]
+            ACT["UserActivity — @AndroidEntryPoint"]
+        end
     end
 
     R --> API
@@ -1304,8 +1320,14 @@ flowchart TD
     API --> REPO
     DAO --> REPO
     REPO --> VM
-    VM --> ACT
+    ACT -.->|"by viewModels() —<br/>obtains, doesn't own"| VM
 ```
+
+**The component hierarchy** (each inherits its parent's bindings):
+`SingletonComponent` → `ActivityRetainedComponent` → { `ViewModelComponent`,
+`ActivityComponent` }. That's why `@HiltViewModel` ViewModels can inject `@Singleton`
+objects, and why they survive rotation — `ActivityRetainedComponent` outlives the
+Activity.
 
 **The flow, step by step:**
 1. `UserActivity` asks for a `UserViewModel` via `by viewModels()`.
@@ -1430,45 +1452,57 @@ is shared by **everyone at once** and never returned.
 
 ### 🔍 How Android really does it — `RecyclerView` recycling
 
-This is *the* reason `RecyclerView` replaced `ListView`, and it's pure Object Pool.
-Scrolling a 10,000‑item list creates roughly **12 views**, not 10,000:
+This is *the* reason `RecyclerView` scales, and it's pure Object Pool. **There are
+several tiers of reuse**, not one:
 
 ```mermaid
 flowchart TD
-    A[Row scrolls OFF screen] --> B["onViewRecycled()<br/>holder returns to the pool"]
-    B --> C[(RecycledViewPool)]
-    D[New row scrolls ON screen] --> E{"Spare holder<br/>in the pool?"}
-    E -->|YES - the common case| F["reuse it<br/>onBindViewHolder(holder, pos)"]
-    E -->|NO - only at startup| G["onCreateViewHolder()<br/>inflate a NEW view"]
-    C --> E
-    G --> F
-    F --> H[Row is visible]
+    A[Row scrolls off screen] --> B["Scrap<br/>(transient, during one layout pass)"]
+    B --> C["mCachedViews<br/>(small, keeps position + data — no re-bind)"]
+    C -->|evicted| D["onViewRecycled()<br/>→ RecycledViewPool (shared, by viewType)"]
+    E[New row needs to appear] --> F{"Reusable holder available?"}
+    F -->|"from scrap / cache"| G[reuse, often WITHOUT re-binding]
+    F -->|"from the pool"| H["onBindViewHolder(holder, pos)"]
+    F -->|"none compatible"| I["onCreateViewHolder()<br/>inflate a new view"]
+    D --> F
+    I --> H
 ```
 
 **The flow, step by step:**
-1. You scroll. The top row leaves the screen.
-2. Its `ViewHolder` isn't destroyed — it's **returned to the `RecycledViewPool`**.
-3. A new row needs to appear at the bottom.
-4. `RecyclerView` checks the pool: **a spare exists** → take it.
-5. Only `onBindViewHolder()` runs — **new data into the same views**. No inflation,
-   no allocation.
-6. `onCreateViewHolder()` only fires when the pool is empty (the first screenful, or
-   a brand‑new view type).
+1. A row leaves the screen. Its `ViewHolder` first goes to **scrap** (used within a
+   single layout pass) or to **`mCachedViews`**.
+2. `mCachedViews` is special: it remembers the holder's **position and data**, so if
+   you scroll back immediately it's reused **without re‑binding at all**.
+3. When evicted from that cache, `onViewRecycled()` runs and the holder enters the
+   **`RecycledViewPool`**, keyed by `viewType`. Its data is now considered stale.
+4. Needing a new row, `RecyclerView` looks for a compatible holder. From the pool it
+   must call `onBindViewHolder()` to load fresh data.
+5. `onCreateViewHolder()` runs **whenever no compatible holder exists** — commonly at
+   startup, on a new `viewType`, or when the pool has been drained.
 
 ```kotlin
-// Called ~12 times for a 10,000-item list — inflation is EXPENSIVE:
+// Called relatively rarely — inflation is EXPENSIVE:
 override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH { … }
 
-// Called thousands of times — must be CHEAP, it runs during scrolling:
+// Called far more often, during scrolling — keep it CHEAP:
 override fun onBindViewHolder(holder: VH, position: Int) {
     holder.name.text = items[position].name   // just swap the data
 }
 ```
 
-> 💡 **Two practical takeaways this diagram explains:**
-> 1. **Never do heavy work in `onBindViewHolder`** — it runs on every scroll frame.
-> 2. **Always reset every field** there. A recycled holder still shows the *previous*
->    row's data, which is why "wrong image on wrong row" is such a common bug.
+> 📊 **Concrete example:** a phone screen showing ~10 rows typically needs on the
+> order of a dozen holders for a 10,000‑item list — not 10,000. The exact number
+> depends on viewport size, view types and cache settings, so treat it as an
+> illustration rather than a fixed figure.
+
+> 💡 **Two practical takeaways:**
+> 1. **Keep `onBindViewHolder` cheap** — it runs frequently while scrolling.
+> 2. **Reset every field** there. A pooled holder still shows the *previous* row's
+>    data, which is why "wrong image on wrong row" is such a common bug.
+
+> ℹ️ **Fair to `ListView`:** it recycled views too (via `convertView`).
+> `RecyclerView`'s advance is that recycling is *mandatory and structured* — the
+> ViewHolder pattern is enforced, with multiple cache tiers and per‑type pools.
 
 ### 🔍 How Android really does it — `Message.obtain()`
 
@@ -1478,10 +1512,12 @@ val msg = Message()
 
 // ✅ takes one from the static pool (falls back to allocating if empty)
 val msg = Message.obtain()
-handler.sendMessage(msg)   // the Looper recycles it back to the pool afterwards
+handler.sendMessage(msg)   // the Looper recycles it back to the pool after dispatch
 ```
-Every touch event and UI callback flows through `Message` objects. Without pooling,
-a scrolling app would allocate thousands per second and stutter from GC pauses.
+Work delivered through a `Handler`/`Looper` — `post {}`, `postDelayed`,
+`sendMessage` — flows through `Message` objects. On a busy main thread that's a lot of
+short‑lived objects, so pooling avoids constant GC churn. *(Touch input uses a
+similar but separate pool: `MotionEvent.obtain()` / `recycle()`.)*
 
 ### Flyweight vs Object Pool (don't mix them up)
 | | **Flyweight** | **Object Pool** |
