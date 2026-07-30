@@ -109,6 +109,84 @@ Rules of thumb:
 - Always collect with **`repeatOnLifecycle(STARTED)`** or
   **`collectAsStateWithLifecycle()`** so collection stops in the background.
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Subject** | The thing that *has* the data (a ViewModel, a DB table). |
+| **Observer** | Anyone who wants to know when it changes (your UI). |
+| `subscribe()` | "Tell me when something happens." |
+| `notifyAll()` | "Something happened — here's the new value," sent to everyone. |
+
+**The point:** the Subject holds a *list* of Observers but knows **nothing** about
+what they are. Add a second screen, a logger, an analytics tracker — the Subject
+never changes.
+
+### 🔍 How Android really does it — Room → ViewModel → UI
+
+This is the flow behind every modern Android app. **One database write repaints the
+screen automatically:**
+
+```mermaid
+flowchart TD
+    A[(Room table)] -->|"Flow&lt;List&lt;User&gt;&gt;<br/>emits on ANY change"| B[UserRepository]
+    B -->|.map / .stateIn| C["UserViewModel<br/>StateFlow&lt;UiState&gt;"]
+    C -->|collectAsStateWithLifecycle| D[Compose UI]
+    C -->|repeatOnLifecycle + collect| E[Fragment / XML UI]
+    F[WorkManager sync] -->|INSERT| A
+    G[User taps refresh] -->|INSERT| A
+```
+
+**The flow, step by step:**
+1. A background sync (or a user action) **writes a row** to Room.
+2. Room's `Flow` **automatically emits** the new list — you don't call anything.
+3. The Repository maps entities → domain models and passes them along.
+4. The ViewModel converts that into UI state with `.stateIn(viewModelScope, …)`.
+5. Every collecting screen **re‑renders**.
+
+```kotlin
+@Dao interface UserDao {
+    @Query("SELECT * FROM users")
+    fun observeAll(): Flow<List<UserEntity>>   // ← the Subject
+}
+
+class UserViewModel(repo: UserRepository) : ViewModel() {
+    val users: StateFlow<List<User>> = repo.observeUsers()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+}
+
+@Composable fun UserScreen(vm: UserViewModel = viewModel()) {
+    val users by vm.users.collectAsStateWithLifecycle()   // ← the Observer
+    LazyColumn { items(users) { UserRow(it) } }
+}
+```
+
+> 💡 **Why `WhileSubscribed(5_000)`:** the observer relationship is *live*, so an
+> unwatched Flow would keep querying the DB in the background. This stops collecting
+> 5 seconds after the last observer leaves — long enough to survive a rotation, short
+> enough not to waste battery. That's Observer lifecycle management in one argument.
+
+### 🔍 How Android really does it — a click listener
+
+The humblest Observer in the SDK, so you can see the same shape at small scale:
+
+```mermaid
+classDiagram
+    class View {
+        -mOnClickListener OnClickListener
+        +setOnClickListener(l)
+        +performClick()
+    }
+    class OnClickListener {
+        <<interface>>
+        +onClick(View)
+    }
+    class YourLambda
+    OnClickListener <|.. YourLambda
+    View --> OnClickListener : notifies on tap
+```
+`View` stores your listener and calls `onClick()` when tapped. It has no idea whether
+you'll navigate, log, or show a dialog — **that's the decoupling.**
+
 ### ✅ When to use
 - One change must update **many** interested parties (UI ← data).
 - You want **loose coupling**: the subject doesn't know who's listening.
@@ -197,6 +275,64 @@ println(p.process(listOf(3, 1, 2)))   // [1, 2, 3]
 p.use(reverseSort)
 println(p.process(listOf(3, 1, 2)))   // [3, 2, 1]
 ```
+
+### 🔍 How Android really does it — `RecyclerView.LayoutManager`
+
+The **same** `RecyclerView`, the **same** adapter and data — change one object and
+you get a completely different layout:
+
+```mermaid
+classDiagram
+    class RecyclerView {
+        -mLayout LayoutManager
+        +setLayoutManager(lm)
+    }
+    class LayoutManager {
+        <<abstract>>
+        +onLayoutChildren()
+        +scrollVerticallyBy()
+    }
+    class LinearLayoutManager
+    class GridLayoutManager
+    class StaggeredGridLayoutManager
+
+    LayoutManager <|-- LinearLayoutManager : one column
+    LayoutManager <|-- GridLayoutManager : N columns
+    LayoutManager <|-- StaggeredGridLayoutManager : Pinterest style
+    RecyclerView o--> LayoutManager : delegates ALL positioning
+```
+
+**The flow:** `RecyclerView` handles recycling, scrolling and touch — but when it's
+time to decide *where each row goes*, it calls `mLayout.onLayoutChildren()`. It never
+asks "am I a grid or a list?"
+
+```kotlin
+recyclerView.layoutManager = LinearLayoutManager(context)              // list
+recyclerView.layoutManager = GridLayoutManager(context, 2)             // 2-col grid
+recyclerView.layoutManager = StaggeredGridLayoutManager(3, VERTICAL)   // masonry
+// Same adapter, same data — ONE line changes the entire layout algorithm.
+```
+
+> 💡 **This is Strategy's payoff:** to add a brand‑new layout (e.g. a carousel), you
+> write a new `LayoutManager` — and never touch `RecyclerView`. That's also the
+> **Open/Closed principle** in action.
+
+### 🔍 How Android really does it — animation `Interpolator`
+
+```mermaid
+flowchart LR
+    A["Animator<br/>t = 0.0 → 1.0"] --> B{"Interpolator<br/>getInterpolation(t)"}
+    B --> C["Linear → 0.5"]
+    B --> D["Accelerate → 0.25"]
+    B --> E["Overshoot → 1.1 (!)"]
+    C --> F[final position]
+    D --> F
+    E --> F
+```
+The animator always reports "50% of the time has passed"; the **Interpolator decides
+what 50% of the way *looks* like**. Swap `LinearInterpolator` for
+`OvershootInterpolator` and the motion feels completely different — with zero changes
+to the animation code.
 
 ### ✅ When to use
 - You have **several ways to do one thing** and want to choose at runtime.
@@ -302,6 +438,86 @@ class Player {
 }
 ```
 
+### 🔍 How Android really does it — sealed UI state
+
+This is the single most common modern Android pattern. **One value describes the
+entire screen**, so an impossible combination (spinner *and* error at once) can't be
+represented:
+
+```mermaid
+classDiagram
+    class UiState {
+        <<sealed interface>>
+    }
+    class Loading {
+        <<object>>
+    }
+    class Success {
+        +data List~User~
+    }
+    class Error {
+        +message String
+    }
+    class UserViewModel {
+        -_state MutableStateFlow~UiState~
+    }
+    class Screen
+
+    UiState <|.. Loading
+    UiState <|.. Success
+    UiState <|.. Error
+    UserViewModel --> UiState : emits ONE at a time
+    Screen ..> UiState : when(state) - exhaustive
+```
+
+**The state machine it encodes:**
+```mermaid
+stateDiagram-v2
+    [*] --> Loading: screen opens
+    Loading --> Success: data arrives
+    Loading --> Error: network fails
+    Error --> Loading: user taps Retry
+    Success --> Loading: pull to refresh
+```
+
+```kotlin
+sealed interface UiState {
+    data object Loading : UiState
+    data class Success(val users: List<User>) : UiState
+    data class Error(val message: String) : UiState
+}
+
+@Composable fun UserScreen(state: UiState) = when (state) {   // exhaustive!
+    UiState.Loading    -> Spinner()
+    is UiState.Success -> UserList(state.users)               // smart-cast
+    is UiState.Error   -> ErrorView(state.message)
+}
+```
+
+> 💡 **Two things the compiler now does for you:**
+> 1. **No `else` branch needed** — and if you add an `Empty` state later, *every*
+>    `when` that forgot it **fails to compile**. The compiler becomes your checklist.
+> 2. **`state.users` only exists inside the `Success` branch** — you literally cannot
+>    read data that isn't there. Compare that with the old
+>    `isLoading` + `data` + `error` triple, where all three could be set at once.
+
+### 🔍 How Android really does it — `WorkInfo.State`
+
+```mermaid
+stateDiagram-v2
+    [*] --> ENQUEUED
+    ENQUEUED --> RUNNING: constraints met
+    RUNNING --> SUCCEEDED
+    RUNNING --> FAILED
+    RUNNING --> ENQUEUED: retry / backoff
+    ENQUEUED --> BLOCKED: waiting on prerequisite
+    BLOCKED --> ENQUEUED
+    ENQUEUED --> CANCELLED
+    SUCCEEDED --> [*]
+```
+`WorkManager` exposes this as an observable state, and what your worker is *allowed*
+to do depends entirely on which state it's in — State pattern at framework scale.
+
 ### ✅ When to use
 - An object's behavior depends heavily on its state and it's full of
   `if (state == …)` checks.
@@ -393,6 +609,64 @@ editor.run { editor.text += " World" }
 editor.undo()                 // back to "Hello"
 ```
 
+### 🔍 How Android really does it — `WorkManager`
+
+A `WorkRequest` is a command object: a unit of work that can be **queued, persisted
+across reboots, retried, and cancelled** — because it's data, not a method call:
+
+```mermaid
+classDiagram
+    class WorkRequest {
+        +id UUID
+        +constraints Constraints
+        +inputData Data
+    }
+    class WorkManager {
+        -queue
+        +enqueue(WorkRequest)
+        +cancelWorkById(id)
+    }
+    class Worker {
+        <<abstract>>
+        +doWork() Result
+    }
+    class UploadWorker
+
+    Worker <|-- UploadWorker : the actual action
+    WorkManager o--> WorkRequest : stores in a DB
+    WorkRequest ..> Worker : names what to run
+```
+
+**Why turning the request into an object buys you so much:**
+1. `enqueue()` **writes it to a database** — it survives the app being killed *and*
+   a device reboot.
+2. Constraints ("only on Wi‑Fi, only when charging") are **stored with the command**,
+   so the system runs it later when they're met.
+3. It can be **cancelled by ID** before it ever runs.
+4. A failure can **retry with backoff** — you can re‑execute a stored command; you
+   can't re‑execute a method call that already returned.
+
+```kotlin
+val upload = OneTimeWorkRequestBuilder<UploadWorker>()
+    .setConstraints(Constraints.Builder()
+        .setRequiredNetworkType(NetworkType.UNMETERED)
+        .build())
+    .build()
+
+WorkManager.getInstance(context).enqueue(upload)   // fire and forget
+WorkManager.getInstance(context).cancelWorkById(upload.id)   // possible ONLY because it's an object
+```
+
+### 🔍 How Android really does it — `Runnable` on a `Handler`
+
+```kotlin
+val task = Runnable { textView.text = "done" }   // the command object
+handler.postDelayed(task, 1000)                  // queue it for later
+handler.removeCallbacks(task)                    // ...or cancel it
+```
+`Runnable` is Java's built‑in Command interface. Because the action is an *object*,
+the `Handler` can hold it in a queue, schedule it, and let you take it back out.
+
 ### ✅ When to use
 - You need **undo/redo**, **queuing**, **scheduling**, **logging**, or **retry** of
   operations.
@@ -482,6 +756,74 @@ class LogHandler : Handler() {
 val chain = AuthHandler().apply { linkTo(LogHandler()) }
 chain.handle("GET /users token=abc")
 ```
+
+### 🔍 How Android really does it — OkHttp interceptors
+
+Every network call in your app passes through a chain. This is the clearest CoR in
+the Android ecosystem:
+
+```mermaid
+flowchart TD
+    A["Your call: api.getUser()"] --> B[LoggingInterceptor]
+    B --> C[AuthInterceptor<br/>adds Bearer token]
+    C --> D[CacheInterceptor]
+    D --> E{"cached & fresh?"}
+    E -->|YES| F["return cached<br/>⛔ chain STOPS here"]
+    E -->|NO| G[RetryInterceptor]
+    G --> H[Network → server]
+    H -.response travels back up.-> D
+    D -.-> C
+    C -.-> B
+    B -.-> A
+```
+
+**The flow, step by step:**
+1. Each interceptor gets the request and decides: **handle it, modify it, or pass it
+   on** via `chain.proceed(request)`.
+2. `AuthInterceptor` *modifies* — it attaches a token, then passes along.
+3. `CacheInterceptor` may **short‑circuit the whole chain** and return early.
+4. If it reaches the end, the request goes to the network.
+5. The response then travels **back up** through every interceptor.
+
+```kotlin
+OkHttpClient.Builder()
+    .addInterceptor(LoggingInterceptor())
+    .addInterceptor { chain ->                       // auth
+        val req = chain.request().newBuilder()
+            .addHeader("Authorization", "Bearer $token")
+            .build()
+        chain.proceed(req)          // ← pass down the chain
+    }
+    .build()
+```
+
+> 💡 **Why this is CoR and not Decorator:** a decorator *always* adds to the result.
+> A CoR handler may **stop the chain entirely** (the cache hit above) — that ability
+> to not call `proceed()` is the defining difference.
+
+### 🔍 How Android really does it — touch event dispatch
+
+Every tap travels down the view tree and then back up. This diagram explains most
+"my click isn't firing" bugs:
+
+```mermaid
+flowchart TD
+    A[Finger touches screen] --> B[Activity.dispatchTouchEvent]
+    B --> C[ViewGroup.onInterceptTouchEvent]
+    C -->|"returns true = I'll take it"| D["ViewGroup.onTouchEvent<br/>e.g. ScrollView steals the drag"]
+    C -->|"returns false = pass down"| E[Child View.onTouchEvent]
+    E -->|"returns true = consumed"| F[✅ handled, stop]
+    E -->|"returns false = not mine"| G[bubbles back UP to parent]
+    G --> D
+```
+
+**The two-phase rule:** the event goes **down** (capture — parents get first refusal
+via `onInterceptTouchEvent`), then **back up** (bubble — the deepest child gets first
+chance to consume it in `onTouchEvent`). Returning `true` anywhere **ends the chain**.
+
+> 💡 **This is why a `Button` inside a `ScrollView` sometimes won't click:** once the
+> ScrollView decides a gesture is a scroll, its `onInterceptTouchEvent` returns
+> `true`, takes over the chain, and the child never sees the rest of the gesture.
 
 ### ✅ When to use
 - Multiple objects may handle a request and the handler isn't known in advance.
@@ -576,6 +918,69 @@ class Chess : Game() {
 
 Chess().play()
 ```
+
+### 🔍 How Android really does it — the `Activity` lifecycle
+
+You never call `onCreate()`. **The framework owns the algorithm; you fill in the
+blanks.** That inversion ("don't call us, we'll call you") *is* Template Method:
+
+```mermaid
+sequenceDiagram
+    participant OS as Android system
+    participant A as YOUR Activity
+    OS->>A: onCreate(bundle)
+    Note over A: you inflate the layout
+    OS->>A: onStart()
+    OS->>A: onResume()
+    Note over A: ▶ user interacts
+    OS->>A: onPause()
+    OS->>A: onStop()
+    OS->>A: onDestroy()
+```
+
+```mermaid
+classDiagram
+    class Activity {
+        <<abstract>>
+        +onCreate(Bundle)
+        +onStart()
+        +onResume()
+        +onPause()
+        +onDestroy()
+    }
+    class AppCompatActivity
+    class MainActivity {
+        +onCreate(Bundle)
+    }
+    Activity <|-- AppCompatActivity : fills in some steps
+    AppCompatActivity <|-- MainActivity : you fill in the rest
+```
+
+**The flow, step by step:**
+1. The user launches your app. **The system** creates the Activity.
+2. It calls the steps **in a fixed order you cannot change** — `onCreate` →
+   `onStart` → `onResume`.
+3. At each step, **your override** runs.
+4. `super.onCreate()` matters because the base class does required setup (restoring
+   state, attaching the window) *before* your code runs.
+
+> 💡 **This is why lifecycle bugs happen:** you don't control *when* your code runs.
+> Touch a view in `onCreate` before `setContentView`, or start a coroutine in
+> `onStart` without cancelling in `onStop`, and you've broken the template's contract.
+
+### 🔍 How Android really does it — `View`'s draw pipeline
+
+```mermaid
+flowchart LR
+    A["measure()"] --> B["onMeasure()<br/>👈 you override"]
+    B --> C["layout()"]
+    C --> D["onLayout()<br/>👈 you override"]
+    D --> E["draw()"]
+    E --> F["onDraw(canvas)<br/>👈 you override"]
+```
+The **order is fixed and non‑negotiable** — a view must know its size before its
+position, and its position before it can paint. You customise the three hooks; the
+framework guarantees the sequence.
 
 ### ✅ When to use
 - Several classes share an algorithm structure but differ in a few steps.
@@ -831,6 +1236,53 @@ val checkpoint = editor.save()     // caretaker keeps this
 editor.text = "Hello World"
 editor.restore(checkpoint)         // back to "Hello"
 ```
+
+### 🔍 How Android really does it — saving state across death
+
+Android can destroy your Activity at any moment (rotation, or a background process
+kill) and later rebuild it. Memento is how the user never notices:
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant A as Activity
+    participant B as Bundle (the memento)
+    participant OS as System
+
+    U->>A: types "hello", scrolls
+    Note over A,OS: 🔄 rotation / low memory
+    OS->>A: onSaveInstanceState(bundle)
+    A->>B: put text, scroll position
+    B->>OS: system holds the Bundle
+    Note over A: ❌ Activity destroyed
+    OS->>A: onCreate(savedInstanceState)
+    B-->>A: read text, scroll position
+    A->>U: screen looks untouched ✅
+```
+
+**Which tool for which kind of death:**
+
+| Tool | Survives rotation | Survives process death | Best for |
+|------|:-----------------:|:----------------------:|----------|
+| `ViewModel` | ✅ | ❌ | in‑memory UI state, ongoing work |
+| `SavedStateHandle` | ✅ | ✅ | small critical state (a search query, an ID) |
+| `onSaveInstanceState` | ✅ | ✅ | View‑system state (scroll, text) |
+| `rememberSaveable` | ✅ | ✅ | Compose local state |
+| Room / DataStore | ✅ | ✅ | real user data |
+
+```kotlin
+// The modern memento — survives BOTH rotation and process death:
+class SearchViewModel(private val handle: SavedStateHandle) : ViewModel() {
+    var query: String
+        get() = handle["query"] ?: ""
+        set(value) { handle["query"] = value }   // written to the memento
+}
+```
+
+> 💡 **The classic bug this explains:** a plain `ViewModel` field survives rotation
+> but **not** process death — so it works on your dev device and silently loses data
+> for a user who backgrounds the app while low on memory. Test it with
+> *Developer options → Don't keep activities.*
 
 ### ✅ When to use
 - You need **undo/redo**, snapshots, or checkpoints.
