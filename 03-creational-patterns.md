@@ -270,6 +270,17 @@ classDiagram
 Note there is **no factory hierarchy** — just one method with a `when`. That's what
 separates it from Factory Method.
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Client** | Your code: *"give me a circle."* |
+| **ShapeFactory** | The one method that knows every concrete class. |
+| **Shape** | The interface the client gets back. |
+| **Circle / Square** | The concrete things — the client never names them. |
+
+**One sentence:** *the Client asks the Factory for a shape by a simple key; the
+Factory picks the class and returns it as the interface.*
+
 ### Kotlin example
 
 ```kotlin
@@ -407,6 +418,21 @@ class MediaScreen : Screen() {
 
 The base `Screen.show()` code never changes when you add a new button type — you
 just add a new `Screen` subclass. That's the **Open/Closed principle** in action.
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Dialog** | The base class with the *algorithm* (`render()`) but a **hole** in it. |
+| `createButton()*` | The hole — abstract, so subclasses must fill it. |
+| **WindowsDialog / WebDialog** | Subclasses that each fill the hole differently. |
+| **Button** | The product interface `render()` works against. |
+
+**One sentence:** *the base class does all the work but says "I don't know which
+button to make — my subclass will tell me."*
+
+> 🔑 **The difference from Simple Factory in one line:** Simple Factory decides with
+> an **`if`/`when` inside a method**; Factory Method decides by **which subclass you
+> instantiated**.
 
 ### ✅ When to use
 - A class can't anticipate which concrete objects it must create.
@@ -571,6 +597,25 @@ classDiagram
     CupertinoFactory ..> CupertinoButton : creates
     CupertinoFactory ..> CupertinoCheckbox : creates
 ```
+
+### 🤔 The diagram in plain English
+Read the diagram as a **grid** — that's the whole idea:
+
+| | **Button** | **Checkbox** |
+|--|-----------|--------------|
+| **MaterialFactory** | MaterialButton | MaterialCheckbox |
+| **CupertinoFactory** | CupertinoButton | CupertinoCheckbox |
+
+| Box | Who it is |
+|-----|-----------|
+| **WidgetFactory** | The contract: *"whoever you are, you can make a button AND a checkbox."* |
+| **MaterialFactory / CupertinoFactory** | One **row** of the grid — a matching family. |
+| **Button / Checkbox** | The **columns** — product types, one interface each. |
+
+**One sentence:** *pick one factory (one row) and everything it hands you is
+guaranteed to match — you can never accidentally mix a Material button with an iOS
+checkbox.* That guarantee is the entire point, and it's what Factory Method can't give
+you.
 
 ### Kotlin example
 
@@ -906,6 +951,16 @@ classDiagram
     Shape ..> Shape : returns a copy
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Prototype** | The contract: *"I can duplicate myself."* |
+| **Shape** | A real object that knows how to copy itself. |
+| `Shape ..> Shape` | The odd‑looking self‑arrow: **a Shape produces another Shape.** |
+
+**One sentence:** *instead of asking a factory to build a new object from scratch, you
+ask an existing object to hand you a copy of itself — then tweak the copy.*
+
 ### Kotlin example
 
 Kotlin `data class` gives you a prototype for free via `copy()`:
@@ -1020,6 +1075,24 @@ classDiagram
     Injector ..> UserViewModel : constructs & injects
     Injector ..> RealUserRepository : chooses implementation
 ```
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **UserViewModel** | Your logic. It *needs* a repository but refuses to build one. |
+| **UserRepository** | The **interface** — the only thing the ViewModel knows about. |
+| **RealUserRepository** | The production implementation (network/DB). |
+| **FakeUserRepository** | The test double — same interface, no network. |
+| **Injector** | Hilt/Dagger (or your own code) deciding **which** one to hand over. |
+
+**Notice the arrow directions — that's the whole pattern:**
+- `UserViewModel --> UserRepository` — it depends on the **interface**, never a
+  concrete class.
+- Both `Real` and `Fake` point **up** at the interface, so either one fits.
+- The **Injector** is the only thing that knows the concrete class exists.
+
+**One sentence:** *the ViewModel says what it needs; someone else decides what to give
+it — which is exactly why you can hand it a fake in a test.*
 
 ### The three flavours
 1. **Constructor injection** (preferred) — dependencies are constructor params.
@@ -1193,6 +1266,19 @@ classDiagram
     ObjectPool o--> Reusable : reuses
     Client ..> ObjectPool : acquire / release
 ```
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **ObjectPool** | The lending library. |
+| `-available` | Objects sitting on the shelf, free to lend. |
+| `-inUse` | Objects currently borrowed by someone. |
+| `acquire()` | *"Lend me one"* — takes from the shelf, or makes one if empty. |
+| `release()` | *"I'm done"* — puts it **back on the shelf** instead of throwing it away. |
+
+**One sentence:** *nothing is ever created or destroyed if it can be borrowed and
+returned instead.* The critical rule: **you must give it back**, and whoever borrows
+it next must reset it.
 
 ### Kotlin example
 
