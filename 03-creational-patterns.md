@@ -113,6 +113,74 @@ public final class AnalyticsTracker {
 - **`object` init is thread‑safe; its mutable fields are not** (see `AtomicInteger`
   above).
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Singleton** | The class that guards its own single instance. |
+| `-instance` | A **static** field holding the one object (the `$` marks static). |
+| `-Singleton()` | A **private** constructor — this is the locked front door. |
+| `+getInstance()` | The **only** way in, and it hands everyone the same object. |
+
+**Read it as one sentence:** *because the constructor is private, nobody can call
+`new`; the class builds one instance itself, stores it, and returns that same one
+forever.*
+
+### 🔍 How Android really does it — the Room database instance
+
+Creating a `RoomDatabase` is expensive (opens a file, builds a schema), so every
+Android app keeps exactly one:
+
+```mermaid
+classDiagram
+    class AppDatabase {
+        <<abstract>>
+        -INSTANCE AppDatabase$
+        -AppDatabase()
+        +getInstance(Context)$ AppDatabase
+        +userDao() UserDao
+    }
+    class UserDao {
+        <<interface>>
+    }
+    class Repository
+    class ViewModel
+
+    AppDatabase --> AppDatabase : holds the one INSTANCE
+    AppDatabase --> UserDao : hands out DAOs
+    Repository ..> AppDatabase : getInstance(ctx)
+    ViewModel ..> Repository
+```
+
+**The flow, step by step:**
+1. Screen A calls `AppDatabase.getInstance(context)`.
+2. `INSTANCE` is `null` → enter the `synchronized` block, build the database, store it.
+3. Screen B (maybe on another thread) calls `getInstance()` a second later.
+4. `INSTANCE` is **not** null → return immediately, **no second database**.
+
+```kotlin
+// Both screens share ONE database, ONE connection pool, ONE write-ahead log:
+val db = AppDatabase.getInstance(context)
+```
+
+> 💡 **Why it matters:** two `RoomDatabase` instances on the same file means two
+> connection pools fighting over locks — corrupted reads and `SQLiteDatabaseLockedException`.
+> The singleton isn't a style choice here; it's a correctness requirement.
+
+### 🔍 How Android really does it — Hilt's `@Singleton` (the better way)
+
+```mermaid
+flowchart LR
+    A["@Provides @Singleton<br/>fun provideDb()"] --> B[SingletonComponent]
+    B --> C[UserRepository]
+    B --> D[OrderRepository]
+    C --> E[UserViewModel]
+    D --> F[OrderViewModel]
+```
+
+Hilt keeps **one instance per component** and *injects* it, so you get the single
+instance **without** a global static field — which means tests can swap in an
+in‑memory database with `@TestInstallIn`. Same guarantee, none of the testing pain.
+
 ### ✅ When to use
 - Exactly one instance must coordinate access to a shared resource (DB, cache,
   logging, network client, preferences).
@@ -359,6 +427,73 @@ just add a new `Screen` subclass. That's the **Open/Closed principle** in action
 ### 📱 In Android / libraries
 > Many APIs *named* "factory" are actually **Simple/Static Factory** (see the
 > previous section). True **Factory Method** = a subclass overrides a creation hook.
+
+### 🔍 How Android really does it — `ViewModelProvider.Factory`
+
+Jetpack needs to create *your* ViewModel, but it has never heard of your class or its
+constructor arguments. So it defines the **hook** and lets you fill it in:
+
+```mermaid
+classDiagram
+    class ViewModelProviderFactory {
+        <<interface>>
+        +create(modelClass) T
+    }
+    class DefaultFactory {
+        +create(modelClass) T
+    }
+    class MyFactory {
+        -repo UserRepository
+        +create(modelClass) T
+    }
+    class ViewModelProvider {
+        +get(class) ViewModel
+    }
+    class UserViewModel
+
+    ViewModelProviderFactory <|.. DefaultFactory : no-arg ViewModels
+    ViewModelProviderFactory <|.. MyFactory : YOU write this
+    ViewModelProvider --> ViewModelProviderFactory : calls create()
+    MyFactory ..> UserViewModel : builds with the repo
+```
+
+**The flow, step by step:**
+1. Your Fragment asks `ViewModelProvider` for a `UserViewModel`.
+2. The provider first checks the `ViewModelStore` — already exists (e.g. after a
+   rotation)? Return it, **don't create**.
+3. Otherwise it calls **`factory.create(UserViewModel::class.java)`**.
+4. **Your** override runs and constructs the ViewModel with its dependencies.
+
+```kotlin
+class MyFactory(private val repo: UserRepository) : ViewModelProvider.Factory {
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        @Suppress("UNCHECKED_CAST")
+        return UserViewModel(repo) as T      // ← the factory method you override
+    }
+}
+
+val vm = ViewModelProvider(this, MyFactory(repo))[UserViewModel::class.java]
+```
+
+**Why a Factory Method and not a Simple Factory:** the decision isn't made by a
+`when` inside a library function — it's made by **which subclass/implementation you
+supply**. (Hilt's `@HiltViewModel` just generates this factory for you.)
+
+### 🔍 How Android really does it — `onCreateViewHolder()`
+
+```mermaid
+flowchart LR
+    A[RecyclerView needs a row] --> B{"Pool has a spare?"}
+    B -->|yes| C[reuse it]
+    B -->|no| D["calls YOUR<br/>onCreateViewHolder()"]
+    D --> E[your ViewHolder subclass]
+    E --> F[onBindViewHolder fills data]
+```
+
+`RecyclerView` decides **when** a holder is needed; your override decides **what** to
+create. That split — framework controls timing, you control the type — is Factory
+Method in one line.
+
 1. ✅ **`ViewModelProvider.Factory.create()`** — you subclass/implement it to decide
    which `ViewModel` to build. Textbook Factory Method.
 2. ✅ **`FragmentFactory.instantiate()`** — override to control how fragments are
@@ -576,6 +711,85 @@ val pizza = Pizza.Builder("L")
 ```
 
 `apply { ... }` returns the receiver, giving you the fluent `return this` for free.
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Builder** | A scratchpad that collects your choices, one call at a time. |
+| Each `setX()` | Records one option — and **returns the Builder itself**, which is what lets you chain. |
+| `build()` | "I'm done" — validates everything and produces the finished object. |
+| **Product** | The finished, usually **immutable** object. |
+
+**Why chaining works:** every setter ends with `return this`, so
+`.setTitle(...)` hands the Builder straight back, ready for `.setText(...)`.
+
+### 🔍 How Android really does it — `NotificationCompat.Builder`
+
+A notification has ~40 optional settings. A constructor would be unusable:
+
+```mermaid
+classDiagram
+    class NotificationCompatBuilder {
+        -mContentTitle
+        -mContentText
+        -mPriority
+        -mActions List
+        +setContentTitle(t) Builder
+        +setContentText(t) Builder
+        +setSmallIcon(i) Builder
+        +addAction(a) Builder
+        +build() Notification
+    }
+    class Notification {
+        <<immutable result>>
+    }
+    class NotificationManager
+
+    NotificationCompatBuilder --> NotificationCompatBuilder : every setter returns this
+    NotificationCompatBuilder ..> Notification : build() produces
+    NotificationManager ..> Notification : notify(id, notification)
+```
+
+**The flow, step by step:**
+1. `NotificationCompat.Builder(context, CHANNEL_ID)` — only the **two required**
+   values go in the constructor.
+2. Each `.setX()` stores a value **and returns the same builder**, so calls chain.
+3. `.build()` validates and assembles the final immutable `Notification`.
+4. You hand that to `NotificationManager`.
+
+```kotlin
+val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+    .setSmallIcon(R.drawable.ic_msg)     // ─┐
+    .setContentTitle("New message")      //  │ each returns the Builder,
+    .setContentText("Tap to read")       //  │ so the chain keeps flowing
+    .setPriority(NotificationCompat.PRIORITY_HIGH)
+    .addAction(replyAction)              // ─┘
+    .build()                             // ← NOW the Notification exists
+
+NotificationManagerCompat.from(context).notify(1, notification)
+```
+
+**Imagine the alternative** — this is what Builder saves you from:
+```kotlin
+Notification(context, CHANNEL_ID, icon, "New message", "Tap to read",
+             null, true, 0, false, PRIORITY_HIGH, null, false, ...)  // 😱
+```
+
+### 🔍 How Android really does it — `Retrofit.Builder` / `OkHttpClient.Builder`
+
+```mermaid
+flowchart LR
+    A["Retrofit.Builder()"] --> B[".baseUrl(...)"]
+    B --> C[".client(okHttp)"]
+    C --> D[".addConverterFactory(...)"]
+    D --> E[".build()"]
+    E --> F["Retrofit<br/>(immutable, thread-safe)"]
+```
+
+The payoff is **immutability**: once built, a `Retrofit` instance is safe to share
+across your whole app from any thread — precisely because nothing can mutate it after
+`build()`. To change one setting you call `retrofit.newBuilder()`, which copies the
+config into a fresh builder rather than mutating the original.
 
 ### ✅ When to use
 - An object has **many optional parameters** or must be **immutable**.
@@ -876,6 +1090,53 @@ class UserActivity : AppCompatActivity() {
 | Centralised object graph & scoping | Error messages can be cryptic |
 | Easy to swap implementations | Overkill for tiny apps |
 
+### 🔍 How Android really does it — the Hilt object graph
+
+The best way to understand DI is to see the **whole graph** Hilt builds for you:
+
+```mermaid
+flowchart TD
+    subgraph SC["SingletonComponent (lives as long as the app)"]
+        R["Retrofit<br/>@Provides @Singleton"]
+        DB["AppDatabase<br/>@Provides @Singleton"]
+        API["UserApi"]
+        DAO["UserDao"]
+        REPO["UserRepository<br/>@Inject constructor"]
+    end
+    subgraph VMC["ViewModelComponent (lives with the ViewModel)"]
+        VM["UserViewModel<br/>@HiltViewModel"]
+    end
+    subgraph AC["Activity"]
+        ACT["UserActivity<br/>@AndroidEntryPoint"]
+    end
+
+    R --> API
+    DB --> DAO
+    API --> REPO
+    DAO --> REPO
+    REPO --> VM
+    VM --> ACT
+```
+
+**The flow, step by step:**
+1. `UserActivity` asks for a `UserViewModel` via `by viewModels()`.
+2. Hilt sees `UserViewModel` needs a `UserRepository`.
+3. `UserRepository` needs a `UserApi` **and** a `UserDao`.
+4. Those need `Retrofit` and `AppDatabase` — both `@Singleton`, so Hilt **reuses the
+   existing instances** rather than building new ones.
+5. Hilt constructs everything bottom‑up and hands the Activity a fully wired ViewModel.
+
+**You wrote none of that wiring.** You only declared *what each class needs* in its
+constructor; Hilt worked out the order.
+
+**And this is why it's testable** — swap one node, the rest is untouched:
+```kotlin
+@Test fun `shows error when repo fails`() {
+    val vm = UserViewModel(FakeUserRepository(shouldFail = true))
+    //                     └── no Retrofit, no Room, no device ──┘
+}
+```
+
 ### 📱 In Android / libraries
 1. ✅ **Hilt** (`@HiltViewModel`, `@Inject`, `@Module`, `@Provides`) — the standard.
 2. ✅ **Dagger 2** — the compile‑time DI engine Hilt is built on.
@@ -944,6 +1205,61 @@ class ConnectionPool(size: Int, private val factory: () -> Connection) {
     fun release(conn: Connection) { free.addLast(conn) }
 }
 ```
+
+### 🔍 How Android really does it — `RecyclerView` recycling
+
+This is *the* reason `RecyclerView` replaced `ListView`, and it's pure Object Pool.
+Scrolling a 10,000‑item list creates roughly **12 views**, not 10,000:
+
+```mermaid
+flowchart TD
+    A[Row scrolls OFF screen] --> B["onViewRecycled()<br/>holder returns to the pool"]
+    B --> C[(RecycledViewPool)]
+    D[New row scrolls ON screen] --> E{"Spare holder<br/>in the pool?"}
+    E -->|YES - the common case| F["reuse it<br/>onBindViewHolder(holder, pos)"]
+    E -->|NO - only at startup| G["onCreateViewHolder()<br/>inflate a NEW view"]
+    C --> E
+    G --> F
+    F --> H[Row is visible]
+```
+
+**The flow, step by step:**
+1. You scroll. The top row leaves the screen.
+2. Its `ViewHolder` isn't destroyed — it's **returned to the `RecycledViewPool`**.
+3. A new row needs to appear at the bottom.
+4. `RecyclerView` checks the pool: **a spare exists** → take it.
+5. Only `onBindViewHolder()` runs — **new data into the same views**. No inflation,
+   no allocation.
+6. `onCreateViewHolder()` only fires when the pool is empty (the first screenful, or
+   a brand‑new view type).
+
+```kotlin
+// Called ~12 times for a 10,000-item list — inflation is EXPENSIVE:
+override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH { … }
+
+// Called thousands of times — must be CHEAP, it runs during scrolling:
+override fun onBindViewHolder(holder: VH, position: Int) {
+    holder.name.text = items[position].name   // just swap the data
+}
+```
+
+> 💡 **Two practical takeaways this diagram explains:**
+> 1. **Never do heavy work in `onBindViewHolder`** — it runs on every scroll frame.
+> 2. **Always reset every field** there. A recycled holder still shows the *previous*
+>    row's data, which is why "wrong image on wrong row" is such a common bug.
+
+### 🔍 How Android really does it — `Message.obtain()`
+
+```kotlin
+// ❌ allocates a new object every time
+val msg = Message()
+
+// ✅ takes one from the static pool (falls back to allocating if empty)
+val msg = Message.obtain()
+handler.sendMessage(msg)   // the Looper recycles it back to the pool afterwards
+```
+Every touch event and UI callback flows through `Message` objects. Without pooling,
+a scrolling app would allocate thousands per second and stutter from GC pauses.
 
 ### Flyweight vs Object Pool (don't mix them up)
 | | **Flyweight** | **Object Pool** |
