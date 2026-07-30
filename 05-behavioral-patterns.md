@@ -375,6 +375,23 @@ what 50% of the way *looks* like**. Swap `LinearInterpolator` for
 `OvershootInterpolator` and the motion feels completely different — with zero changes
 to the animation code.
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Context** (delegates the work) | **Strategy interface** | Concrete strategies | What varies |
+|---|---|---|---|---|
+| `RecyclerView` | `RecyclerView` | `LayoutManager` | `Linear`, `Grid`, `StaggeredGrid` | where each row is positioned |
+| Animation | `ValueAnimator` | `TimeInterpolator` | `Linear`, `Accelerate`, `Overshoot` | how progress maps to motion |
+| List updates | `ListAdapter` | `DiffUtil.ItemCallback` | your comparison rules | what counts as "the same item" |
+| Item animations | `RecyclerView` | `ItemAnimator` | `DefaultItemAnimator`, custom | how add/remove animates |
+| Sorting | `Collections.sort` | `Comparator` | any comparison | the ordering rule |
+| Image loading | Glide/Coil request | `Transformation` | `CircleCrop`, `Blur` | how the bitmap is processed |
+| Networking | OkHttp | `Authenticator`, `CookieJar` | your implementations | auth/cookie policy |
+| Background work | `WorkRequest` | `BackoffPolicy` | `LINEAR`, `EXPONENTIAL` | retry timing |
+
+**The test for any row:** the **Context column never changes** when you add a new
+strategy — `RecyclerView`'s source doesn't grow when you write a custom
+`LayoutManager`. If the caller has a `when` picking behaviour, it isn't Strategy yet.
+
 ### ✅ When to use
 - You have **several ways to do one thing** and want to choose at runtime.
 - You're replacing big `if/else`/`when` blocks that pick behavior.
@@ -493,6 +510,22 @@ class Player {
     fun clickPlay() { state = state.onPlay(this) }  // behavior depends on state
 }
 ```
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Context** (has a state) | **The states** | What changes with state |
+|---|---|---|---|
+| Your UI | ViewModel's `StateFlow` | `sealed interface UiState`: `Loading`/`Success`/`Error` | what the screen renders |
+| `WorkManager` | a `WorkRequest` | `ENQUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `BLOCKED`, `CANCELLED` | whether it can run/retry |
+| Drawables | a `View` | `StateListDrawable` + `android:state_pressed` etc. | which drawable is painted |
+| Bottom sheets | `BottomSheetBehavior` | `COLLAPSED`, `EXPANDED`, `HIDDEN`, `DRAGGING` | gesture handling and height |
+| Lifecycle | `Lifecycle` | `INITIALIZED`→`CREATED`→`STARTED`→`RESUMED`→`DESTROYED` | which callbacks are safe |
+| Playback | `MediaPlayer` | Idle, Prepared, Started, Paused, Stopped | which methods are legal |
+| Motion | `MotionLayout` | start/end `ConstraintSet`s | positions and constraints |
+
+**The test for any row:** the object's **allowed operations or output change** based
+on a value it holds, and there are **defined transitions** between those values. If it
+would otherwise be a long `if (isLoading) … else if (hasError) …`, State is the fix.
 
 ### 🔍 How Android really does it — sealed UI state
 
@@ -681,6 +714,22 @@ editor.run { editor.text += " World" }
 editor.undo()                 // back to "Hello"
 ```
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Command** (the packaged action) | **Invoker** (stores/triggers) | **Receiver** (does the work) | What the object buys you |
+|---|---|---|---|---|
+| `WorkManager` | `WorkRequest` | `WorkManager` queue | your `Worker` | persistence, constraints, retry, cancel |
+| `Handler` | `Runnable` / `Message` | `Handler` + `MessageQueue` | your lambda | delay, reorder, cancel |
+| Executors | `Runnable` / `Callable` | `ExecutorService` | your task | queueing, thread pooling |
+| Coroutines | the `suspend` block | `Job` / scope | your code | structured cancellation |
+| Navigation | a nav action / `Intent` | `NavController` / system | the destination | back stack, deep links |
+| Room | `@Transaction` block | Room | your DAO calls | atomic commit / rollback |
+| Undo UI | your undo lambda | `Snackbar` action | the model | one‑tap undo |
+
+**The test for any row:** the action is **an object you can hold** before it runs. If
+you can put it in a list, cancel it, or run it later, it's a Command — a direct method
+call gives you none of that.
+
 ### 🔍 How Android really does it — `WorkManager`
 
 A `WorkRequest` is a command object: a unit of work that can be **queued, persisted
@@ -841,6 +890,23 @@ class LogHandler : Handler() {
 val chain = AuthHandler().apply { linkTo(LogHandler()) }
 chain.handle("GET /users token=abc")
 ```
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **The chain** | **Handlers** | How a handler "stops" the chain |
+|---|---|---|---|
+| OkHttp | `Interceptor.Chain` | your app/network interceptors + internal ones | return a response without calling `proceed()` |
+| Touch input | the view tree | each `ViewGroup` / `View` | `onInterceptTouchEvent` → true, or consume in `onTouchEvent` |
+| Key events | the view tree | `dispatchKeyEvent` implementations | return `true` |
+| Window insets | the view tree | `OnApplyWindowInsetsListener`s | return consumed insets |
+| Compose | `Modifier` chain | each modifier node | consume the pointer event |
+| Coroutines | the `Job` hierarchy | `CoroutineExceptionHandler`s | handle instead of rethrowing |
+| Retrofit/Gson | the factory list | each `Converter.Factory` | return non‑null (first match wins) |
+| Logging | Timber's tree list | each planted `Tree` | *(no stopping — all trees run)* |
+
+**The test for any row:** a request visits handlers **one at a time in order**, and
+each can **either handle it or pass it along**. Note the last row: if *every* handler
+always runs, that's a broadcast/Observer, not a chain.
 
 ### 🔍 How Android really does it — OkHttp interceptors
 
@@ -1039,6 +1105,26 @@ class Chess : Game() {
 Chess().play()
 ```
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Template** (the fixed sequence) | **Hooks you override** | Who calls them |
+|---|---|---|---|
+| `Activity` | the lifecycle | `onCreate`, `onStart`, `onResume`, `onPause`… | the system (`ActivityThread`) |
+| `Fragment` | the fragment lifecycle | `onCreateView`, `onViewCreated`… | `FragmentManager` |
+| `View` | measure → layout → draw | `onMeasure`, `onLayout`, `onDraw` | the view hierarchy |
+| `RecyclerView.Adapter` | the binding cycle | `onCreateViewHolder`, `onBindViewHolder` | `RecyclerView` |
+| `Service` | the service lifecycle | `onStartCommand`, `onBind`, `onDestroy` | the system |
+| `Application` | process startup | `onCreate` | the system |
+| `CoroutineWorker` | the work execution flow | `doWork()` | `WorkManager` |
+| `ContentProvider` | the CRUD contract | `query`, `insert`, `update`, `delete` | any client app |
+
+**The test for any row:** you write methods you **never call yourself** — the
+framework calls them, in an order you can't change. That's "don't call us, we'll call
+you", the hallmark of Template Method.
+
+> 💡 This is also why **`super.` calls matter**: the base class step often does real
+> work, and skipping it breaks the template (see `SuperNotCalledException`).
+
 ### 🔍 How Android really does it — the `Activity` lifecycle
 
 You never call `onCreate()`. **The framework owns the algorithm; you fill in the
@@ -1198,6 +1284,22 @@ class Playlist(private val songs: List<String>) : Iterable<String> {
 for (song in Playlist(listOf("A", "B", "C"))) println(song)  // uses the iterator
 ```
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Collection** | **The walker** | How you advance |
+|---|---|---|---|
+| Kotlin/Java collections | `List`, `Set`, `Map` | `Iterator` | `for (x in list)` / `hasNext()`+`next()` |
+| Database results | `Cursor` | the cursor itself | `moveToNext()` |
+| Lazy pipelines | `Sequence` | `Iterator` | terminal op pulls one at a time |
+| Async streams | `Flow` | the collector | `collect { }` (suspending) |
+| View children | `ViewGroup` | KTX `iterator()` | `for (child in viewGroup)` |
+| JSON | `JSONArray` | index loop / `keys()` | manual index |
+| XML | `XmlPullParser` | the parser | `next()` token by token |
+| Files | `File.walk()` | a `Sequence` walker | lazy tree traversal |
+
+**The test for any row:** you get items **one at a time** without knowing (or caring)
+how they're stored — array, tree, DB rows, or a network stream.
+
 ### ✅ When to use
 - You need to traverse a collection without exposing its internals.
 - You want multiple simultaneous traversals, or custom traversal orders.
@@ -1296,6 +1398,24 @@ flowchart LR
 
 **One sentence:** *components stop talking to each other and talk to one hub instead,
 turning a tangled web into a simple star.*
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Mediator** (the hub) | **Colleagues it coordinates** | What it prevents |
+|---|---|---|---|
+| `TabLayoutMediator` | the mediator itself | `TabLayout` ↔ `ViewPager2` | each widget knowing the other |
+| `CoordinatorLayout` | the layout + `Behavior`s | FAB, AppBar, Snackbar, scrolling child | views hard‑coding each other's positions |
+| `MotionLayout` | the `MotionScene` | all animated child views | per‑view animation wiring |
+| `ViewModel` | the ViewModel | UI ↔ repositories/use cases | the View calling the data layer |
+| `FragmentManager` | the manager | fragments + back stack | fragments talking directly |
+| `NavController` | the controller | screens/destinations | screens knowing each other's classes |
+| Shared `SharedFlow` bus | the flow | unrelated senders/receivers | direct references between features |
+
+**The test for any row:** the colleagues **only know the hub**, never each other.
+Remove the hub and they'd need direct references — that's the coupling it prevents.
+
+> ⚠️ **The risk:** the hub knows *everything*, so a mediator can grow into a God
+> object. Keep it to coordination, not business logic.
 
 ### Kotlin example
 
@@ -1418,6 +1538,22 @@ val checkpoint = editor.save()     // caretaker keeps this
 editor.text = "Hello World"
 editor.restore(checkpoint)         // back to "Hello"
 ```
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Originator** (owns the state) | **Memento** (the snapshot) | **Caretaker** (holds it) |
+|---|---|---|---|
+| `onSaveInstanceState` | your `Activity`/`Fragment` | the `Bundle` | the Android system |
+| `SavedStateHandle` | your `ViewModel` | the saved‑state `Bundle` | `SavedStateRegistry` |
+| `rememberSaveable` | a composable | the saved value | Compose's saveable registry |
+| `View.onSaveInstanceState()` | a `View` (e.g. `EditText`) | a `Parcelable` | the parent hierarchy |
+| `LayoutManager.onSaveInstanceState()` | `RecyclerView`'s layout manager | scroll position state | the `RecyclerView` |
+| Navigation results | a destination | the saved‑state map | `NavBackStackEntry` |
+| Undo stack (yours) | your editor/model | a `data class` snapshot | your `ArrayDeque` |
+
+**The test for any row:** the Caretaker **stores the snapshot without reading it**.
+Android holds your `Bundle` for months without ever interpreting your keys — only your
+code knows what they mean. That's the encapsulation Memento preserves.
 
 ### 🔍 How Android really does it — saving state
 
@@ -1566,6 +1702,25 @@ classDiagram
 editing any of the data classes.* The trade‑off: adding a new **type** means editing
 **every** visitor — which is exactly why Kotlin's `sealed` + `when` usually wins.
 
+### 🧩 How each Android example maps onto the pattern
+
+| Tool | **Element** (visited types) | **Visitor** | What it computes |
+|---|---|---|---|
+| KSP / annotation processing | `KSClassDeclaration`, `KSFunction*` | `KSVisitor` | generated code (Room, Hilt, Moshi) |
+| KAPT / `javax.lang.model` | `Element`, `TypeMirror` | `ElementVisitor`, `TypeVisitor` | generated code |
+| Android Lint | UAST/PSI nodes | `UElementHandler` | lint warnings |
+| Gradle/AGP transforms | bytecode | ASM `ClassVisitor`, `MethodVisitor` | instrumented classes |
+| HTML/XML parsing | DOM nodes | Jsoup `NodeVisitor` | extracted data |
+| Compose compiler | IR nodes | IR transformers | rewritten composables |
+
+**The test for any row:** the **set of types is stable** (a language's AST rarely
+changes) while **new operations keep arriving** (a new lint check, a new code
+generator). That's exactly when Visitor pays off — and why it lives in tooling rather
+than app code.
+
+> 💡 **In app code, use `sealed` + `when` instead.** You get the same exhaustive
+> dispatch with none of the double‑dispatch boilerplate.
+
 ### Kotlin example
 
 ```kotlin
@@ -1704,6 +1859,24 @@ val tree = Mul(Add(Num(2), Num(3)), Num(4))
 println(tree.eval())   // 20
 ```
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **The language** | **Who interprets it** | Example |
+|---|---|---|---|
+| `Pattern` / `Regex` | regular expressions | the regex engine | `"\\d{4}-\\d{2}"` |
+| Room / SQLite | SQL | the SQLite engine | `SELECT * FROM users WHERE age > :n` |
+| `DateTimeFormatter` | date patterns | the formatter | `"yyyy-MM-dd"` |
+| `String.format` | format specifiers | the formatter | `"%,.2f"` |
+| `UriMatcher` | URI path patterns | the matcher | `content://authority/users/#` |
+| `Html.fromHtml()` | a subset of HTML | the parser | `"<b>bold</b>"` |
+| `MotionLayout` | XML motion scenes | the layout engine | keyframes/transitions |
+
+**The test for any row:** there's a **mini‑language in a string** and something that
+**evaluates it at runtime** by walking its grammar.
+
+> 💡 **You'll almost always be a *consumer* of these, not an author.** Writing your own
+> interpreter is rare — and past a simple grammar, reach for a parser generator.
+
 ### ✅ When to use
 - You have a simple, well‑defined language/grammar to evaluate repeatedly
   (formulas, rules engines, query filters, search syntax).
@@ -1805,6 +1978,25 @@ object NoOpAnalytics : Analytics {
 val analytics: Analytics = if (isRelease) FirebaseAnalytics() else NoOpAnalytics
 analytics.track("open")   // always safe — never NPEs, never `?.`
 ```
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android case | **Interface** | **Real implementation** | **Null Object** |
+|---|---|---|---|
+| Analytics in debug builds | `Analytics` | `FirebaseAnalytics` | `object NoOpAnalytics` |
+| Logging | Timber | a planted `DebugTree` | **no trees planted** → calls no‑op |
+| Empty lists | `List<T>` | a populated list | `emptyList()` |
+| Disabling animation | `ItemAnimator` | `DefaultItemAnimator` | `null`/no‑op animator |
+| Callbacks you must supply | `TextWatcher` | your real logic | empty overrides / `SimpleTextWatcher` |
+| Compose events | `() -> Unit` | your handler | `{}` (an empty lambda) |
+| DI variants | any interface | prod binding | a `NoOp*` binding in debug/test |
+
+**The test for any row:** you can call it **unconditionally** — no `null` check, no
+`if (enabled)`. The "nothing happens" case is a real object honouring the contract.
+
+> ⚠️ **The trade‑off:** a silent no‑op can hide a misconfiguration (you think analytics
+> is on, it isn't). Reserve it for genuinely optional collaborators, and consider
+> logging once at startup which implementation was bound.
 
 ### ✅ When to use / 🚫 When to avoid
 - ✅ A collaborator is optional and you want to avoid scattering `?.`/`null` checks
