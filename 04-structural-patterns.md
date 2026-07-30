@@ -245,6 +245,20 @@ classDiagram
 
 The `o-->` line is **the bridge**: `Shape` *has a* `Color` rather than inheriting it.
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Shape** (abstraction) | *What* you're drawing — circle, square. |
+| **Color** (implementation) | *How* it gets painted — red, blue. |
+| The `o-->` bridge | The one link joining the two hierarchies. |
+
+**The point is what you *don't* see:** there is no `RedCircle` or `BlueSquare` class.
+Two shapes + two colours = **4 classes**, not 4 combination classes — and adding a
+third colour adds **one** class, not three.
+
+**One sentence:** *two things vary independently, so give each its own family tree and
+connect them with a single reference.*
+
 ### Kotlin example
 
 ```kotlin
@@ -349,6 +363,21 @@ classDiagram
 ```
 
 The key trick: `Composite` **both implements and contains** `Component`.
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Component** | The shared contract — *"I can render myself."* |
+| **Leaf** | A single item with no children (a `TextView`). |
+| **Composite** | A container — **and itself a Component** (a `LinearLayout`). |
+
+**Look at the two arrows leaving Composite:** one points *up* to `Component`
+("I am one") and one points *down* to `Component` ("I hold them"). That double role is
+the entire pattern — it's what lets a container hold other containers, nested as deep
+as you like.
+
+**One sentence:** *the client calls `render()` and never has to ask "is this one thing
+or a group?"*
 
 > **Two variants** (pick one): **Safe Composite** (shown here & in the code below)
 > puts child‑management methods like `add()` **only on `Composite`** — leaves can't
@@ -735,6 +764,20 @@ classDiagram
     Client ..> MediaFacade : one simple call
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Client** | Your code — it draws **one** arrow. |
+| **MediaFacade** | The front door with one friendly method. |
+| **AudioDecoder / Codec / Buffer / Speaker** | The messy subsystem behind it. |
+
+**Count the arrows** — that's the pattern in a picture: the Client has **1**
+dependency instead of **4**. If the subsystem grows to 10 classes, the Client still
+has 1.
+
+**One sentence:** *one simple method in front, arbitrary complexity behind, and the
+caller never learns the subsystem's names.*
+
 ### Kotlin example
 
 ```kotlin
@@ -897,6 +940,21 @@ classDiagram
     Client ..> Glyph : draw(x, y) extrinsic
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Glyph** | The heavy shared thing (a font bitmap). **One per letter, ever.** |
+| `-bitmap` | **Intrinsic** state — identical for every "a", so store it once. |
+| **GlyphFactory** | The cache that guarantees you get the *same* object back. |
+| `draw(x, y)` | **Extrinsic** state — passed in per call, never stored. |
+
+**The whole trick is the split:** anything *identical* across instances lives inside
+the flyweight; anything *unique* is passed as an argument. 10,000 letters on screen →
+**26 Glyph objects** and 10,000 cheap `(x, y)` pairs.
+
+**One sentence:** *don't store the same heavy data a thousand times — store it once
+and pass in only what differs.*
+
 ### Kotlin example
 
 ```kotlin
@@ -1003,6 +1061,25 @@ classDiagram
     ProxyImage --> RealImage : creates lazily & forwards
     Client ..> Image
 ```
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Image** | The interface. **Both** the real thing and the stand‑in implement it. |
+| **RealImage** | The expensive object you want to avoid creating too early. |
+| **ProxyImage** | The lightweight stand‑in the client actually holds. |
+| **Client** | Points at `Image` — it cannot tell which one it has. |
+
+**The key detail:** `ProxyImage` implements the **same interface** *and* holds a
+`RealImage`. Because the signatures are identical, you can drop a proxy in anywhere
+the real object was used — no caller changes.
+
+**One sentence:** *the client thinks it's talking to the real object, but a stand‑in
+intercepts the call and decides when (or whether) to involve the real one.*
+
+> 🔍 **Proxy vs Decorator — same shape, different intent:** both wrap an object with
+> the same interface. A **Decorator adds** behaviour; a **Proxy controls access**
+> (delays it, caches it, checks permissions, sends it over the network).
 
 ### Kotlin example (virtual/lazy proxy)
 
