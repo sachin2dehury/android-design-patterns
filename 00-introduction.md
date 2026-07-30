@@ -181,7 +181,7 @@ flowchart TD
 
 ## 6. How each pattern chapter is structured
 
-Every pattern in Chapters 01–05 follows the **same template** so you can compare
+Every pattern in Chapters 03–07 follows the **same template** so you can compare
 them easily:
 
 1. **In one line** — the elevator pitch.
@@ -221,7 +221,7 @@ If you're new to patterns, don't read cover‑to‑cover. Follow this order:
 4. **Dependency Injection** — glue that makes the above testable.
 5. Everything else, on demand, when you hit the problem it solves.
 
-➡️ Continue to **[01 · Creational Patterns](01-creational-patterns.md)**.
+➡️ Continue to **[01 · OOP Concepts](01-oop-concepts.md)**.
 
 ---
 
@@ -229,4 +229,4 @@ If you're new to patterns, don't read cover‑to‑cover. Follow this order:
 
 | ← Prev | Home | Next → |
 |--------|------|--------|
-| — | [README](README.md) | [01 · Creational](01-creational-patterns.md) |
+| — | [README](README.md) | [01 · OOP Concepts](01-oop-concepts.md) |

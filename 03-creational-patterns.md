@@ -1,4 +1,4 @@
-# 01 · Creational Patterns
+# 03 · Creational Patterns
 
 > **Creational patterns** are about **how objects are born.** They give you control
 > over *what* gets created, *when*, and *how* — instead of scattering `new`/
@@ -174,11 +174,46 @@ single‑instance guarantee, but injectable and test‑friendly.
 A single method (often `static`/`companion`) that decides which concrete object to
 return, hiding `new`/constructor details behind one call.
 
+### Real‑world analogy
+A **vending machine.** You press "B4" and it hands you the right snack. You don't
+know or care which internal slot/mechanism produced it — one entry point, one
+decision, one product out.
+
+### UML
+
+```mermaid
+classDiagram
+    class ShapeFactory {
+        +create(kind, size)$ Shape
+    }
+    class Shape {
+        <<interface>>
+        +area() Double
+    }
+    class Circle
+    class Square
+    Shape <|.. Circle
+    Shape <|.. Square
+    ShapeFactory ..> Circle : creates
+    ShapeFactory ..> Square : creates
+    Client ..> ShapeFactory : create(...)
+```
+
+Note there is **no factory hierarchy** — just one method with a `when`. That's what
+separates it from Factory Method.
+
 ### Kotlin example
 
 ```kotlin
 enum class ShapeKind { CIRCLE, SQUARE }
 interface Shape { fun area(): Double }
+
+class Circle(private val r: Double) : Shape {
+    override fun area() = Math.PI * r * r
+}
+class Square(private val side: Double) : Shape {
+    override fun area() = side * side
+}
 
 object ShapeFactory {                       // one place that knows the concrete types
     fun create(kind: ShapeKind, size: Double): Shape = when (kind) {
@@ -186,7 +221,27 @@ object ShapeFactory {                       // one place that knows the concrete
         ShapeKind.SQUARE -> Square(size)
     }
 }
+
+val s = ShapeFactory.create(ShapeKind.CIRCLE, 2.0)
 ```
+
+### ✅ When to use
+- Construction logic is non‑trivial (validation, defaults, picking a subtype) and
+  you don't want it duplicated at every call site.
+- You want to hide concrete classes and return an interface type.
+- You need a **named** constructor (`Color.fromHex()` reads better than an overload).
+
+### 🚫 When to avoid
+- There's only one concrete type and a plain constructor is clear → don't wrap it.
+- You need **new types added without editing existing code** → the `when` violates
+  Open/Closed; use **Factory Method** (subclassing) instead.
+
+### 👍 Pros / 👎 Cons
+| 👍 Pros | 👎 Cons |
+|--------|--------|
+| One place for construction logic | Adding a type means editing the `when` (not Open/Closed) |
+| Callers depend on the interface | Can become a dumping ground of `when` branches |
+| Named, readable creators | Static methods are harder to mock than an injected factory |
 
 ### Simple Factory vs Factory Method vs Abstract Factory
 | | Chooses via… | Produces |
@@ -196,17 +251,28 @@ object ShapeFactory {                       // one place that knows the concrete
 | **Abstract Factory** | picking a concrete factory object | a **family** of related products |
 
 ### 📱 In Android / libraries
-1. ✅ **`BitmapFactory.decode*()`**, **`Typeface.createFromAsset()`**,
-   **`Drawable.createFromStream()`** — static creators.
-2. ✅ **`Calendar.getInstance()`**, **`NumberFormat.getCurrencyInstance()`** — return
-   a locale‑appropriate concrete subtype.
-3. ✅ **`Executors.newFixedThreadPool()`** — static factory for `ExecutorService`.
-4. ✅ **`Integer.valueOf()`**, **`List.of()`** — static factories (also caching).
-5. ≈ **`LayoutInflater.from(context)`** — an accessor that hands back an inflater.
+1. ✅ **`BitmapFactory.decodeFile/decodeStream/decodeResource()`** — static creators
+   returning a `Bitmap` from many sources.
+2. ✅ **`Typeface.createFromAsset()`**, **`Drawable.createFromStream()`**.
+3. ✅ **`Calendar.getInstance()`**, **`NumberFormat.getCurrencyInstance()`**,
+   **`DateFormat.getDateInstance()`** — return a locale‑appropriate concrete subtype.
+4. ✅ **`Executors.newFixedThreadPool()` / `newSingleThreadExecutor()`** — static
+   factories for `ExecutorService`.
+5. ✅ **`Integer.valueOf()`**, **`List.of()`**, **`Uri.parse()`** — static factories
+   (`valueOf` also caches → Flyweight).
+6. ✅ **`Color.valueOf()` / `Color.parseColor()`**.
+7. ≈ **`LayoutInflater.from(context)`** — an accessor that hands back an inflater.
+8. ✅ Your own **`companion object { fun create(...) }`** / `operator fun invoke()`
+   named constructors.
+
+### Kotlin shortcut
+A top‑level function, a `companion object` function, or `operator fun invoke()` on a
+companion (so `MyType(args)` calls your factory while the real constructor stays
+private).
 
 ### 📚 Learn more
-- Effective Java Item 1 (static factory methods) · concept overview:
-  <https://refactoring.guru/design-patterns/factory-comparison>
+- Factory comparison: <https://refactoring.guru/design-patterns/factory-comparison>
+- Effective Java Item 1 — static factory methods (concept).
 
 ---
 
@@ -825,7 +891,7 @@ class UserActivity : AppCompatActivity() {
    **Service Locator** semantics.
 9. ↔ **`getSystemService()`** — a **Service Locator**, not DI.
 10. ↔ **Retrofit** — `retrofit.create(Api::class.java)` **creates a dynamic proxy**;
-    it does **not** "inject" your implementation. (See Proxy in Ch. 02.)
+    it does **not** "inject" your implementation. (See Proxy in Ch. 04.)
 
 ### Kotlin shortcut
 For small apps, a hand‑written **AppContainer** (a class holding your singletons and
@@ -926,4 +992,4 @@ class ConnectionPool(size: Int, private val factory: () -> Connection) {
 
 | ← Prev | Home | Next → |
 |--------|------|--------|
-| [00 · Introduction](00-introduction.md) | [README](README.md) | [02 · Structural](02-structural-patterns.md) |
+| [02 · SOLID Principles](02-solid-principles.md) | [README](README.md) | [04 · Structural](04-structural-patterns.md) |

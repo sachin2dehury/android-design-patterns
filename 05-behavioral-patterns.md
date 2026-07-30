@@ -1,4 +1,4 @@
-# 03 · Behavioral Patterns
+# 05 · Behavioral Patterns
 
 > **Behavioral patterns** are about **how objects communicate and divide
 > responsibility** — who talks to whom, who reacts to what, and how work flows
@@ -1062,6 +1062,28 @@ A **substitute teacher who just supervises.** Class still "has a teacher," so th
 schedule/code doesn't special‑case an empty slot — the stand‑in safely does nothing
 meaningful.
 
+### UML
+
+```mermaid
+classDiagram
+    class Analytics {
+        <<interface>>
+        +track(event) void
+    }
+    class FirebaseAnalytics {
+        +track(event) void
+    }
+    class NoOpAnalytics {
+        +track(event) void
+    }
+    Analytics <|.. FirebaseAnalytics
+    Analytics <|.. NoOpAnalytics
+    Client ..> Analytics : never checks for null
+```
+
+`NoOpAnalytics` implements the same interface but its methods are **intentionally
+empty** — so the client can call it unconditionally.
+
 ### Kotlin example
 
 ```kotlin
@@ -1113,5 +1135,5 @@ analytics.track("open")   // always safe — never NPEs, never `?.`
 
 | ← Prev | Home | Next → |
 |--------|------|--------|
-| [02 · Structural](02-structural-patterns.md) | [README](README.md) | [04 · Architectural](04-architectural-patterns.md) |
+| [04 · Structural](04-structural-patterns.md) | [README](README.md) | [06 · Architectural](06-architectural-patterns.md) |
 

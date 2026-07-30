@@ -1,4 +1,4 @@
-# 05 · Kotlin Idioms & Modern Pattern Shortcuts
+# 07 · Kotlin Idioms & Modern Pattern Shortcuts
 
 > Kotlin has language features that **replace or dramatically shrink** many classic
 > patterns. A senior Kotlin dev often reaches for these *instead of* writing a full
@@ -292,7 +292,7 @@ less ceremony** to express them. In Kotlin:
 - Closed type hierarchies + switch → **`sealed` + `when`**.
 - Cloning & immutability → **`data class` + `copy()`**.
 
-Learn the *intent* of each pattern (Chapters 01–04), then use the **lightest** tool
+Learn the *intent* of each pattern (Chapters 03–06), then use the **lightest** tool
 that expresses it. Don't write a 5‑class Strategy when a lambda will do — but *do*
 recognise that the lambda **is** the Strategy pattern.
 
@@ -302,4 +302,4 @@ recognise that the lambda **is** the Strategy pattern.
 
 | ← Prev | Home | Next → |
 |--------|------|--------|
-| [04 · Architectural](04-architectural-patterns.md) | [README](README.md) | [06 · Cheatsheet](06-cheatsheet.md) |
+| [06 · Architectural](06-architectural-patterns.md) | [README](README.md) | [08 · Cheatsheet](08-cheatsheet.md) |

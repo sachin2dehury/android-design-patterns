@@ -1,4 +1,4 @@
-# 04 · Architectural Patterns (Android‑specific)
+# 06 · Architectural Patterns (Android‑specific)
 
 > These aren't in the original "Gang of Four" book, but they are **the most
 > important patterns for real Android apps.** They answer the big question:
@@ -48,6 +48,12 @@ Architectural patterns split responsibilities into layers. The common vocabulary
 The original UI split: **Controller** handles input, updates the **Model**, which
 updates the **View**.
 
+### Real‑world analogy
+A **restaurant with a waiter.** You (user) tell the **waiter** (Controller) your
+order. The waiter passes it to the **kitchen** (Model), which prepares the food. The
+**plate on your table** (View) shows the result. The waiter never cooks; the kitchen
+never talks to you directly.
+
 ### How it maps to Android (awkwardly)
 Classic MVC assumes the View observes the Model directly. On Android there's no clean
 place for the Controller, so it usually degrades into: **Activity = Controller + View
@@ -84,10 +90,19 @@ classDiagram
 | Separates data from UI | Activity becomes bloated |
 | | Hard to unit‑test |
 
-### 📱 In Android
-- The **default "just use the Activity" approach** is de‑facto MVC (Activity as
-  controller). Older apps and many tutorials.
-- Web frameworks (Spring MVC) are truer MVC; Android isn't a natural fit.
+### 📱 In Android / libraries
+1. ≈ **The "just use the Activity" approach** — `Activity` acts as Controller *and*
+   View. This is de‑facto Android MVC and the origin of the God Activity.
+2. ≈ **`Activity`/`Fragment` + a plain model class**, with `findViewById` updates
+   done directly in click listeners.
+3. ≈ **`ListView` + `ArrayAdapter` + a data list** — classic pre‑Jetpack structure.
+4. ↔ **Spring MVC / Rails** — *true* MVC on the web (View observes Model); Android's
+   framework never fit this cleanly.
+5. ↔ **Modern Android** — Google recommends **MVVM** instead; MVC survives mostly in
+   legacy code and old tutorials.
+
+> There is no official Android "MVC API" — that's precisely the problem the pattern
+> has on this platform, and why MVP/MVVM emerged.
 
 ### 📚 Learn more
 - <https://developer.android.com/topic/architecture>
@@ -99,6 +114,12 @@ classDiagram
 ### In one line
 The **Presenter** holds all UI logic and talks to a **passive View** through an
 interface — making logic unit‑testable without a device.
+
+### Real‑world analogy
+A **puppet and puppeteer.** The puppet (View) has no brain — it only moves when
+strings are pulled. The puppeteer (Presenter) decides every movement. Swap the puppet
+for another one with the same strings and the show is identical — which is exactly
+why you can swap in a *fake* View for testing.
 
 ### How it works
 - **View** (Activity/Fragment) implements a `View` interface with dumb methods like
@@ -165,12 +186,20 @@ class UserActivity : AppCompatActivity(), UserView {
 | Clear separation | Presenter↔View can leak (memory) |
 | No Android deps in logic | Manual lifecycle/rotation handling |
 
-### 📱 In Android
-- Extremely common **2015–2019**; you'll still see it in older codebases.
-- Some libraries: **Moxy**, **Mosby** MVP.
+### 📱 In Android / libraries
+1. ✅ **A `XyzContract` interface** (`interface View { fun showLoading() }` +
+   `interface Presenter`) — the hallmark MVP file you'll find in legacy codebases.
+2. ✅ **Mosby** (`MvpView`, `MvpPresenter`) — the best‑known Android MVP library.
+3. ✅ **Moxy** — MVP with view‑state restoration across rotation.
+4. ≈ **Google's old `todo-mvp` architecture sample** — the reference MVP app that
+   popularised the pattern (2015–2019 era).
+5. ≈ **`Presenter.attachView()` / `detachView()`** in `onStart`/`onStop` — the manual
+   lifecycle handling MVP requires (and a common leak source).
+6. ↔ **Modern equivalent** — Jetpack **`ViewModel`** removes the View interface and
+   the manual attach/detach entirely. Prefer MVVM for new code.
 
 ### 📚 Learn more
-- <https://refactoring.guru/design-patterns> (MVP is an architectural variant, not GoF)
+- Architecture guide (why MVVM superseded MVP): <https://developer.android.com/topic/architecture>
 
 ---
 
@@ -181,6 +210,12 @@ class UserActivity : AppCompatActivity(), UserView {
 ### In one line
 The **ViewModel exposes observable state**; the **View observes it** and re‑renders.
 The ViewModel never references the View — it just publishes data.
+
+### Real‑world analogy
+An **airport departures board.** The board (ViewModel) publishes flight status. Any
+number of travellers (Views) look at it and react. The board doesn't know who's
+watching, doesn't hold a list of travellers, and keeps working when someone walks
+away — which is exactly why the ViewModel can't leak your Activity.
 
 ### How it works
 - **View** observes state (`LiveData`/`StateFlow`) and forwards events by calling
@@ -309,6 +344,44 @@ flow**: user *Intents* → reducer → new *State* → View renders.
 
 *(Here "Intent" means user intention/event — **not** `android.content.Intent`.)*
 
+### Real‑world analogy
+A **vending machine.** You can only interact through a fixed set of **buttons**
+(Intents). Each press moves the machine to exactly one new, fully‑described
+**state** (idle → coin accepted → dispensing), and the display always shows that
+one state. You can never put it into a half‑valid condition, and knowing the state
+tells you everything.
+
+### UML
+
+```mermaid
+classDiagram
+    class CounterState {
+        <<data class>>
+        +count Int
+        +loading Boolean
+    }
+    class CounterIntent {
+        <<sealed>>
+    }
+    class Increment
+    class Decrement
+    class CounterViewModel {
+        -_state MutableStateFlow~CounterState~
+        +state StateFlow~CounterState~
+        +onIntent(CounterIntent) void
+    }
+    class View
+
+    CounterIntent <|.. Increment
+    CounterIntent <|.. Decrement
+    View ..> CounterIntent : sends
+    CounterViewModel --> CounterState : reduces to new
+    CounterViewModel --> View : emits state
+```
+
+Note the **single** `onIntent()` entry point and the **single** `state` output —
+that's the whole pattern.
+
 ### How it works (the unidirectional loop)
 
 ```mermaid
@@ -399,6 +472,12 @@ class CounterViewModel : ViewModel() {
 A class that is the **single source of truth for a type of data**, hiding *where* the
 data comes from (network, database, cache) behind a clean interface.
 
+### Real‑world analogy
+A **librarian.** You ask for a book; you don't care whether she pulls it off the
+shelf (cache), fetches it from the basement archive (local DB), or orders it from
+another branch (network). You get the book. If the process changes, your request
+doesn't.
+
 ### How it works
 The ViewModel asks the Repository for data. The Repository decides: return cached
 data? fetch from network and save to DB? The rest of the app **doesn't care** — it's
@@ -485,6 +564,34 @@ class DefaultUserRepository(
 A class that encapsulates **one specific piece of business logic** (one action), sitting
 between the ViewModel and Repositories — the heart of the **Domain layer**.
 
+### Real‑world analogy
+A **single recipe card.** "Make an omelette" is one card with one job. Multiple cooks
+(ViewModels) can follow the same card, and the card doesn't care which shop the eggs
+came from (Repository). One card = one action = easy to test and reuse.
+
+### UML
+
+```mermaid
+classDiagram
+    class NewsViewModel {
+        -getNews GetVisibleNewsUseCase
+    }
+    class GetVisibleNewsUseCase {
+        -newsRepo NewsRepository
+        -settingsRepo SettingsRepository
+        +invoke() Flow~List~News~~
+    }
+    class NewsRepository { <<interface>> }
+    class SettingsRepository { <<interface>> }
+
+    NewsViewModel --> GetVisibleNewsUseCase : invokes
+    GetVisibleNewsUseCase --> NewsRepository
+    GetVisibleNewsUseCase --> SettingsRepository
+```
+
+The use case combines **two** repositories — logic that would otherwise bloat the
+ViewModel and be duplicated in every screen that needs it.
+
 ### How it works
 When logic is complex or **reused across ViewModels**, extract it into a Use Case like
 `GetTrendingNewsUseCase`. It's optional — add it only when a ViewModel gets too busy or
@@ -526,6 +633,21 @@ class NewsViewModel(private val getNews: GetVisibleNewsUseCase) : ViewModel() {
 - Google's optional **Domain layer**. Common in large, multi‑module apps and Clean
   Architecture codebases. Named `...UseCase` or `...Interactor`.
 
+### 📱 In Android / libraries
+1. ✅ **Google's Domain layer** — `GetXUseCase` classes with a single
+   `operator fun invoke()`, injected into ViewModels via Hilt.
+2. ✅ ***Now in Android*** — e.g. `GetFollowableTopicsUseCase`, combining several
+   repositories into one stream.
+3. ✅ **Combining repositories** — `combine(newsRepo.observe(), settingsRepo.x())`
+   inside a use case rather than in the ViewModel.
+4. ✅ **`:core:domain` module** in multi‑module apps — a pure Kotlin/JVM module with
+   no `android.*` imports, making use cases trivially unit‑testable.
+5. ✅ **Interactor naming** in Clean Architecture codebases (`LoginInteractor`).
+6. ≈ **`suspend operator fun invoke()`** for one‑shot actions
+   (`RefreshNewsUseCase()`), vs returning a `Flow` for streams.
+7. ⚠️ **Anti‑pattern to avoid** — a use case that just forwards a single repository
+   call adds a layer with no benefit; skip it until logic is real or shared.
+
 ### 📚 Learn more
 - Domain layer: <https://developer.android.com/topic/architecture/domain-layer>
 
@@ -536,6 +658,35 @@ class NewsViewModel(private val getNews: GetVisibleNewsUseCase) : ViewModel() {
 ### In one line
 A small, dedicated function/class that **converts a model from one layer's shape to
 another** (e.g. network DTO → domain model → UI model), keeping layers independent.
+
+### Real‑world analogy
+A **currency exchange counter.** Your money is worth the same, but each country needs
+its own notes. The counter converts at the border so nobody inside has to deal with
+foreign currency. Mappers sit at your layer borders doing exactly that.
+
+### UML
+
+```mermaid
+classDiagram
+    class UserDto {
+        +user_id String
+        +full_name String
+    }
+    class User {
+        +id String
+        +name String
+    }
+    class UserUiModel {
+        +displayName String
+    }
+    class Mappers {
+        +toDomain(UserDto)$ User
+        +toUi(User)$ UserUiModel
+    }
+    Mappers ..> UserDto : reads
+    Mappers ..> User : produces
+    Mappers ..> UserUiModel : produces
+```
 
 ### Why bother with 2–3 models for "the same" thing?
 Because each layer has different needs:
@@ -596,6 +747,12 @@ fun UserDto.toDomain() = User(
 ### In one line
 Organize the whole app into **concentric layers** where dependencies point **inward** —
 inner layers (business rules) know nothing about outer layers (UI, frameworks, DB).
+
+### Real‑world analogy
+An **onion** (or a castle with rings of walls). The **core** holds what truly matters
+— your business rules. Outer rings (UI, database, network) are **replaceable shells**.
+You can swap the outer wall (switch Room → SQLDelight, XML → Compose) without touching
+the core. Crucially, the core doesn't know the shells exist.
 
 ### The dependency rule (the whole idea)
 
@@ -686,4 +843,4 @@ full **Clean Architecture / MVI** only when complexity demands it.
 
 | ← Prev | Home | Next → |
 |--------|------|--------|
-| [03 · Behavioral](03-behavioral-patterns.md) | [README](README.md) | [05 · Kotlin Idioms](05-kotlin-idioms.md) |
+| [05 · Behavioral](05-behavioral-patterns.md) | [README](README.md) | [07 · Kotlin Idioms](07-kotlin-idioms.md) |

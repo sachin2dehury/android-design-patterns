@@ -1,4 +1,4 @@
-# 02 · Structural Patterns
+# 04 · Structural Patterns
 
 > **Structural patterns** are about **how objects are composed and connected** —
 > fitting classes and objects together into larger structures while keeping them
@@ -556,7 +556,7 @@ MediaPlayerFacade().play("song.mp3")   // client complexity: one line
 7. ✅ **`WorkManager`** — hides `JobScheduler`/`AlarmManager`/`BroadcastReceiver`.
 8. ✅ **`DownloadManager`** — over connection, retries, and storage.
 9. ≈ A custom **`Repository`** is *facade‑like* over network + DB + cache (see
-   Ch. 04) — but Repository is its own architectural pattern, not a synonym for
+   Ch. 06) — but Repository is its own architectural pattern, not a synonym for
    Facade.
 10. ✅ **`Volley` `RequestQueue`**, **Firebase SDK entry points**.
 
@@ -642,7 +642,7 @@ val forest = List(1_000_000) {
 ### ⚠️ Flyweight vs Object Pool (the #1 confusion)
 Flyweight **shares one immutable instance** among many users *at the same time*.
 Object Pool **lends a mutable instance** to one user, who returns it for reuse. Most
-"Android Flyweight" examples online are actually **Object Pool** (see Ch. 01).
+"Android Flyweight" examples online are actually **Object Pool** (see Ch. 03).
 
 ### 📱 In Android / libraries
 1. ✅ **`Integer.valueOf()`** — caches boxed integers **−128..127 inclusive**
@@ -804,4 +804,4 @@ only when the property is accessed from a single thread.)*
 
 | ← Prev | Home | Next → |
 |--------|------|--------|
-| [01 · Creational](01-creational-patterns.md) | [README](README.md) | [03 · Behavioral](03-behavioral-patterns.md) |
+| [03 · Creational](03-creational-patterns.md) | [README](README.md) | [05 · Behavioral](05-behavioral-patterns.md) |

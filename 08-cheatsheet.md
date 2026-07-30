@@ -1,4 +1,4 @@
-# 06 · Cheatsheet & Decision Guide
+# 08 · Cheatsheet & Decision Guide
 
 > A one‑page memory aid. Skim it to jog your memory or to pick a pattern fast.
 > Follow a link for the full explanation, UML, and examples.
@@ -7,55 +7,69 @@
 
 ## ⚡ One‑line summaries
 
+### Foundations — *OOP & SOLID*
+| Concept | Remember it as… |
+|---------|-----------------|
+| [Encapsulation](01-oop-concepts.md#1-encapsulation) | "Hide the data, expose a safe door." |
+| [Abstraction](01-oop-concepts.md#2-abstraction) | "Show what, hide how." |
+| [Inheritance](01-oop-concepts.md#3-inheritance) | "Is‑a." |
+| [Polymorphism](01-oop-concepts.md#4-polymorphism) | "One call, many behaviours." |
+| [Composition](01-oop-concepts.md#composition-over-inheritance) | "Has‑a beats is‑a." |
+| [**S**RP](02-solid-principles.md#s--single-responsibility-principle-srp) | "One reason to change." |
+| [**O**CP](02-solid-principles.md#o--openclosed-principle-ocp) | "Add code, don't edit code." |
+| [**L**SP](02-solid-principles.md#l--liskov-substitution-principle-lsp) | "Subtypes must not surprise you." |
+| [**I**SP](02-solid-principles.md#i--interface-segregation-principle-isp) | "No empty methods." |
+| [**D**IP](02-solid-principles.md#d--dependency-inversion-principle-dip) | "Depend on abstractions." |
+
 ### Creational — *how objects are born*
 | Pattern | Remember it as… |
 |---------|-----------------|
-| [Singleton](01-creational-patterns.md#singleton) | "There is only one." |
-| [Simple/Static Factory](01-creational-patterns.md#simple-static-factory) | "One method builds it for me." |
-| [Factory Method](01-creational-patterns.md#factory-method) | "Subclass decides what to build." |
-| [Abstract Factory](01-creational-patterns.md#abstract-factory) | "A matching set of things." |
-| [Builder](01-creational-patterns.md#builder) | "Add parts, then `build()`." |
-| [Prototype](01-creational-patterns.md#prototype) | "Copy and tweak." |
-| [Object Pool](01-creational-patterns.md#object-pool) | "Borrow, use, return." |
-| [Dependency Injection](01-creational-patterns.md#dependency-injection) | "Don't `new` it — get it handed to you." |
+| [Singleton](03-creational-patterns.md#singleton) | "There is only one." |
+| [Simple/Static Factory](03-creational-patterns.md#simple-static-factory) | "One method builds it for me." |
+| [Factory Method](03-creational-patterns.md#factory-method) | "Subclass decides what to build." |
+| [Abstract Factory](03-creational-patterns.md#abstract-factory) | "A matching set of things." |
+| [Builder](03-creational-patterns.md#builder) | "Add parts, then `build()`." |
+| [Prototype](03-creational-patterns.md#prototype) | "Copy and tweak." |
+| [Object Pool](03-creational-patterns.md#object-pool) | "Borrow, use, return." |
+| [Dependency Injection](03-creational-patterns.md#dependency-injection) | "Don't `new` it — get it handed to you." |
 
 ### Structural — *how objects are composed*
 | Pattern | Remember it as… |
 |---------|-----------------|
-| [Adapter](02-structural-patterns.md#adapter) | "Plug converter." |
-| [Bridge](02-structural-patterns.md#bridge) | "Split into two hierarchies." |
-| [Composite](02-structural-patterns.md#composite) | "Tree of parts and wholes." |
-| [Decorator](02-structural-patterns.md#decorator) | "Wrap to add features." |
-| [Facade](02-structural-patterns.md#facade) | "One simple front door." |
-| [Flyweight](02-structural-patterns.md#flyweight) | "Share one copy to save memory." |
-| [Proxy](02-structural-patterns.md#proxy) | "Stand‑in that guards access." |
+| [Adapter](04-structural-patterns.md#adapter) | "Plug converter." |
+| [Bridge](04-structural-patterns.md#bridge) | "Split into two hierarchies." |
+| [Composite](04-structural-patterns.md#composite) | "Tree of parts and wholes." |
+| [Decorator](04-structural-patterns.md#decorator) | "Wrap to add features." |
+| [Facade](04-structural-patterns.md#facade) | "One simple front door." |
+| [Flyweight](04-structural-patterns.md#flyweight) | "Share one copy to save memory." |
+| [Proxy](04-structural-patterns.md#proxy) | "Stand‑in that guards access." |
 
 ### Behavioral — *how objects talk*
 | Pattern | Remember it as… |
 |---------|-----------------|
-| [Observer](03-behavioral-patterns.md#observer) | "Subscribe & get notified." |
-| [Strategy](03-behavioral-patterns.md#strategy) | "Swappable algorithm." |
-| [State](03-behavioral-patterns.md#state) | "Behavior changes with state." |
-| [Command](03-behavioral-patterns.md#command) | "Action as an object (undo!)." |
-| [Chain of Responsibility](03-behavioral-patterns.md#chain-of-responsibility) | "Pass it down the line." |
-| [Template Method](03-behavioral-patterns.md#template-method) | "Fixed steps, fill the blanks." |
-| [Iterator](03-behavioral-patterns.md#iterator) | "Give me the next one." |
-| [Mediator](03-behavioral-patterns.md#mediator) | "Talk through the hub." |
-| [Memento](03-behavioral-patterns.md#memento) | "Save & restore." |
-| [Visitor](03-behavioral-patterns.md#visitor) | "Add ops without editing types." |
-| [Interpreter](03-behavioral-patterns.md#interpreter) | "Evaluate a mini‑language." |
-| [Null Object](03-behavioral-patterns.md#null-object) | "Do‑nothing instead of null." |
+| [Observer](05-behavioral-patterns.md#observer) | "Subscribe & get notified." |
+| [Strategy](05-behavioral-patterns.md#strategy) | "Swappable algorithm." |
+| [State](05-behavioral-patterns.md#state) | "Behavior changes with state." |
+| [Command](05-behavioral-patterns.md#command) | "Action as an object (undo!)." |
+| [Chain of Responsibility](05-behavioral-patterns.md#chain-of-responsibility) | "Pass it down the line." |
+| [Template Method](05-behavioral-patterns.md#template-method) | "Fixed steps, fill the blanks." |
+| [Iterator](05-behavioral-patterns.md#iterator) | "Give me the next one." |
+| [Mediator](05-behavioral-patterns.md#mediator) | "Talk through the hub." |
+| [Memento](05-behavioral-patterns.md#memento) | "Save & restore." |
+| [Visitor](05-behavioral-patterns.md#visitor) | "Add ops without editing types." |
+| [Interpreter](05-behavioral-patterns.md#interpreter) | "Evaluate a mini‑language." |
+| [Null Object](05-behavioral-patterns.md#null-object) | "Do‑nothing instead of null." |
 
 ### Architectural — *how the app is organised*
 | Pattern | Remember it as… |
 |---------|-----------------|
-| [MVVM](04-architectural-patterns.md#mvvm-model-view-viewmodel) | "View observes ViewModel state." |
-| [MVI](04-architectural-patterns.md#mvi-model-view-intent) | "One state, one‑way flow." |
-| [MVP](04-architectural-patterns.md#mvp-model-view-presenter) | "Presenter drives a dumb View." |
-| [Repository](04-architectural-patterns.md#repository) | "Single source of truth for data." |
-| [Use Case](04-architectural-patterns.md#use-case-interactor) | "One reusable action." |
-| [Mapper](04-architectural-patterns.md#mapper-data-mapper) | "Convert model between layers." |
-| [Clean Architecture](04-architectural-patterns.md#clean-architecture) | "Layers; dependencies point inward." |
+| [MVVM](06-architectural-patterns.md#mvvm-model-view-viewmodel) | "View observes ViewModel state." |
+| [MVI](06-architectural-patterns.md#mvi-model-view-intent) | "One state, one‑way flow." |
+| [MVP](06-architectural-patterns.md#mvp-model-view-presenter) | "Presenter drives a dumb View." |
+| [Repository](06-architectural-patterns.md#repository) | "Single source of truth for data." |
+| [Use Case](06-architectural-patterns.md#use-case-interactor) | "One reusable action." |
+| [Mapper](06-architectural-patterns.md#mapper-data-mapper) | "Convert model between layers." |
+| [Clean Architecture](06-architectural-patterns.md#clean-architecture) | "Layers; dependencies point inward." |
 
 ---
 
@@ -63,6 +77,12 @@
 
 | Your problem | Try |
 |--------------|-----|
+| "This class does too many things." | [SRP](02-solid-principles.md#s--single-responsibility-principle-srp) — split by reason to change |
+| "I edit the same `when` for every new type." | [OCP](02-solid-principles.md#o--openclosed-principle-ocp) + [Strategy](05-behavioral-patterns.md#strategy) |
+| "This override throws / is empty." | [LSP](02-solid-principles.md#l--liskov-substitution-principle-lsp) / [ISP](02-solid-principles.md#i--interface-segregation-principle-isp) |
+| "I can't unit‑test this class." | [DIP](02-solid-principles.md#d--dependency-inversion-principle-dip) + [DI](03-creational-patterns.md#dependency-injection) |
+| "Anyone can corrupt this object's state." | [Encapsulation](01-oop-concepts.md#1-encapsulation) — `private set` |
+| "My class hierarchy is exploding." | [Composition over inheritance](01-oop-concepts.md#composition-over-inheritance) |
 | "I need exactly one shared instance." | Singleton / DI `@Singleton` |
 | "This constructor has 8 optional params." | Builder / Kotlin named args |
 | "I keep writing `when(type) { new X() }`." | Simple/Factory Method |
@@ -123,7 +143,7 @@
 | extension function | Decorator/Adapter (stateless) |
 | `StateFlow` / `Flow` | Observer / reactive streams |
 
-➡️ Full detail: **[05 · Kotlin Idioms](05-kotlin-idioms.md)**.
+➡️ Full detail: **[05 · Kotlin Idioms](07-kotlin-idioms.md)**.
 
 ---
 
@@ -155,6 +175,6 @@
 
 ### Navigation
 
-| ← Prev | Home |
-|--------|------|
-| [05 · Kotlin Idioms](05-kotlin-idioms.md) | [README](README.md) |
+| ← Prev | Home | Next → |
+|--------|------|--------|
+| [07 · Kotlin Idioms](07-kotlin-idioms.md) | [README](README.md) | [09 · Java Reference](09-java-reference.md) |
