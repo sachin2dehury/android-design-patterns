@@ -174,6 +174,26 @@ class UserActivity : AppCompatActivity(), UserView {
 }
 ```
 
+### 🔍 Why MVP lost to MVVM (see it in the diagram)
+
+```mermaid
+flowchart LR
+    subgraph MVP["MVP — Presenter PUSHES to the View"]
+        P[Presenter] -->|"holds a reference ⚠️"| V1[View interface]
+        V1 -->|forwards clicks| P
+    end
+    subgraph MVVM["MVVM — View PULLS from state"]
+        VM[ViewModel] -.->|"emits state (no reference)"| V2[View]
+        V2 -->|calls functions| VM
+    end
+```
+
+**The difference is that one solid arrow.** The Presenter *holds* the View, so you
+must remember to `detachView()` in `onStop()` — forget it and you leak an Activity.
+The ViewModel holds **nothing**; the View subscribes and unsubscribes itself. Add the
+fact that a Jetpack `ViewModel` survives rotation for free, and MVP's extra
+`Contract` interfaces stop paying for themselves.
+
 ### ✅ When to use / 🚫 When to avoid
 - ✅ You're on a legacy `View`‑based codebase and want testable logic.
 - 🚫 New apps — **MVVM/MVI are now preferred**; MVP has lots of interface
@@ -305,6 +325,64 @@ fun UsersScreen(viewModel: UsersViewModel = viewModel()) {
 }
 ```
 
+### 🔍 The full picture — one user tap, end to end
+
+This is what "MVVM + Repository" actually looks like at runtime:
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant V as Fragment / Composable
+    participant VM as UsersViewModel
+    participant R as UserRepository
+    participant DB as Room
+    participant N as Retrofit
+
+    U->>V: taps "Refresh"
+    V->>VM: loadUsers()
+    VM->>VM: _state = copy(loading = true)
+    VM-->>V: 🔄 state emitted → spinner shows
+    VM->>R: getUsers()
+    R->>DB: read cache
+    DB-->>R: cached list
+    R-->>VM: cached list (instant)
+    R->>N: fetch fresh
+    N-->>R: fresh list
+    R->>DB: save
+    DB-->>VM: 🔄 Flow re-emits
+    VM->>VM: _state = copy(loading = false, users = …)
+    VM-->>V: 🔄 state emitted → list renders
+```
+
+**Notice three things this diagram makes obvious:**
+1. **The arrows back to the View are dashed** — the ViewModel *emits state*, it never
+   holds a reference to the View. That's why rotation can't leak or crash it.
+2. **The ViewModel never touches Retrofit or Room** — only the Repository does.
+3. **The UI updates twice** (cached first, fresh second) without any extra code,
+   because it observes a stream rather than requesting a snapshot.
+
+### 🔍 Why the ViewModel survives rotation
+
+```mermaid
+flowchart TD
+    subgraph Before["Before rotation"]
+        A1[Activity #1] --> S[ViewModelStore]
+        S --> VM[UsersViewModel<br/>holds loaded data]
+    end
+    subgraph After["After rotation"]
+        A2[Activity #2 - NEW object] --> S
+    end
+    S -.survives via<br/>ViewModelStoreOwner.-> S
+```
+
+**The flow:** the Activity is destroyed and a brand‑new one is created — but the
+`ViewModelStore` is retained across that swap. The new Activity asks for a
+`UsersViewModel`, gets **the same instance**, and immediately re‑renders the data it
+already had. **No re‑fetch, no flicker, no lost state.**
+
+> ⚠️ But a ViewModel does **not** survive *process death*. For that you need
+> `SavedStateHandle` — see [Memento](05-behavioral-patterns.md#memento).
+
 ### ✅ When to use / 🚫 When to avoid
 - ✅ **Almost every modern Android app.** Default choice, works great with Compose.
 - 🚫 Trivial one‑screen throwaway apps (though it's still fine there).
@@ -425,6 +503,68 @@ class CounterViewModel : ViewModel() {
 }
 ```
 
+### 🔍 The MVI loop in practice — a search screen
+
+Watch how **every** interaction becomes an Intent, and **every** result is one new
+State object:
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant V as Compose UI
+    participant VM as ViewModel (reducer)
+    participant R as Repository
+
+    U->>V: types "kotlin"
+    V->>VM: onIntent(QueryChanged("kotlin"))
+    VM->>VM: state.copy(query = "kotlin")
+    VM-->>V: State(query="kotlin", loading=false)
+    U->>V: taps Search
+    V->>VM: onIntent(Submit)
+    VM->>VM: state.copy(loading = true)
+    VM-->>V: State(loading=true) → spinner
+    VM->>R: search("kotlin")
+    R-->>VM: results
+    VM->>VM: state.copy(loading=false, results=…)
+    VM-->>V: State(results=[…]) → list renders
+```
+
+**Why teams adopt this:** at any moment the screen is described by **one value**. To
+reproduce a bug, you log that one object. To test, you assert on it:
+
+```kotlin
+@Test fun `submitting a query shows results`() = runTest {
+    vm.onIntent(QueryChanged("kotlin"))
+    vm.onIntent(Submit)
+    assertEquals(expectedResults, vm.state.value.results)   // one object to assert on
+}
+```
+
+### ⚠️ The one‑shot event trap (and its fix)
+
+Navigation and snackbars must fire **exactly once** — but `StateFlow` replays its
+last value to every new collector, so a rotation would re‑trigger them:
+
+```mermaid
+flowchart LR
+    subgraph Wrong["❌ event inside State"]
+        A["State(navigateTo = 'detail')"] --> B[rotate]
+        B --> C["state replayed<br/>→ navigates AGAIN"]
+    end
+    subgraph Right["✅ separate effect channel"]
+        D["StateFlow → screen state"] --> E[safe to replay]
+        F["SharedFlow/Channel → effects"] --> G[consumed once]
+    end
+```
+
+```kotlin
+class SearchViewModel : ViewModel() {
+    val state: StateFlow<SearchState> = …            // replayable screen state
+    private val _effects = Channel<Effect>()
+    val effects = _effects.receiveAsFlow()            // one-shot: navigate, toast
+}
+```
+
 ### MVVM vs MVI (the key differences)
 | | **MVVM** | **MVI** |
 |--|----------|---------|
@@ -523,6 +663,48 @@ class DefaultUserRepository(
     override suspend fun refresh() {
         val fresh = api.getUsers()   // network
         dao.upsertAll(fresh)         // write-through cache → Flow re-emits to UI
+    }
+}
+```
+
+### 🔍 How Android really does it — offline‑first with Room + Retrofit
+
+The rule that makes offline‑first work: **the UI only ever reads from the database.**
+The network's only job is to *update* that database.
+
+```mermaid
+flowchart TD
+    UI[ViewModel / UI] -->|"observes ONLY this"| DB[(Room — single source of truth)]
+    DB -->|"Flow emits on every change"| UI
+    R[Repository.refresh] -->|1. fetch| NET[(Retrofit / server)]
+    NET -->|2. fresh DTOs| R
+    R -->|3. map + upsert| DB
+    DB -.->|4. Flow auto-emits| UI
+```
+
+**The flow, step by step:**
+1. The screen opens and observes `dao.observeAll()` → shows **cached data instantly**,
+   even with no network.
+2. In parallel, `refresh()` calls the API.
+3. Fresh data is mapped and **written to Room**.
+4. Room's `Flow` emits automatically → the UI updates. **Nobody called the UI.**
+
+**Why "the DB is the source of truth" matters:**
+
+| | UI reads from network | UI reads from DB ✅ |
+|--|----------------------|---------------------|
+| Offline | ❌ blank screen | ✅ shows cached data |
+| Slow network | ❌ spinner | ✅ instant, then updates |
+| Two screens open | ❌ can disagree | ✅ always identical |
+| Source of truth | ambiguous | exactly one |
+
+```kotlin
+class DefaultUserRepository(private val api: UserApi, private val dao: UserDao) {
+    fun observeUsers(): Flow<List<User>> = dao.observeAll()   // UI reads HERE only
+
+    suspend fun refresh() {
+        val fresh = api.getUsers()   // network
+        dao.upsertAll(fresh)         // write-through → Flow re-emits → UI updates
     }
 }
 ```
@@ -758,22 +940,69 @@ the core. Crucially, the core doesn't know the shells exist.
 
 ```mermaid
 flowchart TD
-    subgraph Presentation["🟦 Presentation (UI)"]
+    subgraph Presentation["🟦 Presentation (UI) — knows Android"]
         UI[Activity / Compose / ViewModel]
     end
-    subgraph Domain["🟩 Domain (pure Kotlin, no Android)"]
+    subgraph Domain["🟩 Domain (pure Kotlin — NO Android imports)"]
         UC[Use Cases]
         E[Entities / Models]
+        PORT["UserRepository<br/>(interface = the PORT)"]
     end
-    subgraph Data["🟨 Data"]
-        Repo[Repository Impl]
+    subgraph Data["🟨 Data — knows Room, Retrofit"]
+        IMPL[DefaultUserRepository]
         DS[Room / Retrofit / DataStore]
     end
     UI --> UC
     UC --> E
-    Repo -.implements.-> UC
-    Repo --> DS
+    UC --> PORT
+    IMPL -.implements.-> PORT
+    IMPL --> DS
 ```
+
+> 🔑 **The trick that makes it "clean":** the interface (`UserRepository`) lives in
+> **Domain**, but the class that implements it lives in **Data**. So the arrow from
+> Data points **inward**, even though data flows outward. That inversion is
+> [DIP](02-solid-principles.md#d--dependency-inversion-principle-dip) doing the work.
+
+### 🔍 How Android really does it — a multi‑module app
+
+Here Gradle **enforces** the dependency rule: `:core:domain` simply cannot import
+Room, because it doesn't depend on it.
+
+```mermaid
+flowchart TD
+    APP[":app"] --> FA[":feature:users"]
+    APP --> FB[":feature:orders"]
+    FA --> D[":core:domain<br/>pure Kotlin library"]
+    FB --> D
+    FA --> DATA[":core:data"]
+    FB --> DATA
+    DATA --> D
+    DATA --> NET[":core:network"]
+    DATA --> DBM[":core:database"]
+```
+
+```kotlin
+// core/domain/build.gradle.kts — note what's MISSING
+plugins { kotlin("jvm") }        // ← not com.android.library!
+dependencies {
+    implementation(libs.kotlinx.coroutines.core)
+    // no Room, no Retrofit, no Android SDK — the compiler enforces purity
+}
+```
+
+**What each layer may know:**
+
+| Layer | May depend on | Must NEVER know about |
+|-------|---------------|------------------------|
+| **Presentation** | Domain | Room, Retrofit, DTOs |
+| **Domain** | *nothing* (pure Kotlin) | Android, UI, DB, network |
+| **Data** | Domain | Compose, Activities, ViewModels |
+
+**Two concrete wins this buys you:**
+1. **Domain tests are plain JUnit** — milliseconds, no emulator, no Robolectric.
+2. **Swapping Retrofit for Ktor** touches only `:core:network` — Domain and
+   Presentation don't even recompile against a changed API.
 
 - **Domain** is pure Kotlin — no Android imports, no Room/Retrofit. It defines
   entities, use cases, and **repository interfaces**.
