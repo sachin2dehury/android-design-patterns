@@ -187,14 +187,24 @@ them easily:
 1. **In one line** — the elevator pitch.
 2. **Real‑world analogy** — a non‑code metaphor.
 3. **UML** — Mermaid class diagram.
-4. **How it works** — the moving parts.
-5. **Kotlin example** (Java notes where the language mechanics matter).
-6. **✅ When to use.**
-7. **🚫 When to avoid.**
-8. **👍 Pros / 👎 Cons.**
-9. **📱 In Android / libraries** — real usages (see the honesty tags below).
-10. **Kotlin shortcut** — the idiomatic modern way, if any.
-11. **📚 Learn more** — an authoritative link to go deeper.
+4. **🤔 The diagram in plain English** — a table naming every box in real‑world
+   terms, plus a one‑sentence reading of the arrows. *Read this if the UML looks
+   abstract.*
+5. **How it works** — the moving parts.
+6. **Kotlin example** (Java notes where the language mechanics matter).
+7. **🔍 How Android really does it** — a concrete SDK implementation with its own
+   diagram and a step‑by‑step runtime flow (e.g. how `RecyclerView` actually recycles
+   views, how Retrofit's proxy turns an interface call into HTTP).
+8. **✅ When to use.**
+9. **🚫 When to avoid.**
+10. **👍 Pros / 👎 Cons.**
+11. **📱 In Android / libraries** — real usages (see the honesty tags below).
+12. **Kotlin shortcut** — the idiomatic modern way, if any.
+13. **📚 Learn more** — an authoritative link to go deeper.
+
+> 💡 **If a UML diagram looks intimidating, skip straight to
+> "🤔 The diagram in plain English" and "🔍 How Android really does it".** They
+> explain the same thing with names you already know.
 
 ### 🏷️ How to read the "In Android / libraries" lists (important!)
 

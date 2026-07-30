@@ -164,4 +164,23 @@ are **Chain of Responsibility**, not Decorator). This guide flags those.
 
 ---
 
+## 📊 What's inside every pattern
+
+Each of the 35 patterns follows the same layout, so you can compare them easily:
+
+- **Real‑world analogy** — the idea without any code.
+- **UML diagram** — plus a **🤔 plain‑English table** naming every box in terms you
+  already know, so the abstract diagram is never a blocker.
+- **🔍 How Android really does it** — a *concrete SDK implementation* with its own
+  diagram and step‑by‑step runtime flow. Not "RecyclerView uses this" — an actual
+  walkthrough of how `RecyclerView` recycles views, how Retrofit turns an interface
+  call into HTTP, how one Room write repaints your screen.
+- **When to use / avoid**, **pros & cons**, tagged Android examples, the **Kotlin
+  shortcut**, and a **📚 Learn more** link.
+
+**83 diagrams** in total — class diagrams, flowcharts, sequence diagrams and state
+machines.
+
+---
+
 ➡️ **Begin: [00 · Introduction](00-introduction.md)**
