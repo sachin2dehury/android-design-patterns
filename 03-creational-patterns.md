@@ -181,6 +181,23 @@ Hilt keeps **one instance per component** and *injects* it, so you get the singl
 instance **without** a global static field — which means tests can swap in an
 in‑memory database with `@TestInstallIn`. Same guarantee, none of the testing pain.
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Who holds the instance** | **How you get it** | Scope of "one" | Strict singleton? |
+|---|---|---|---|---|
+| Room `AppDatabase` | your `companion object` | `getInstance(context)` | per process | ✅ if you write it that way |
+| `WorkManager` | the library's static field | `WorkManager.getInstance(ctx)` | per process | ✅ |
+| `Glide` | internal static field | `Glide.get(context)` | per process | ✅ |
+| Retrofit / OkHttp | **you** | you keep one and share it | whatever you choose | ❌ *recommended*, not enforced |
+| `FirebaseAuth` | Firebase's registry | `getInstance()` | per `FirebaseApp` | ❌ multiple named apps allowed |
+| Kotlin `object Foo` | the JVM class loader | `Foo` | per classloader/process | ✅ language‑guaranteed |
+| Hilt `@Singleton` | `SingletonComponent` | constructor injection | per component | ✅ **and injectable** |
+| `getSystemService()` | the system | ask the `Context` | per process/user | ↔ Service Locator, not Singleton |
+
+**The test for any row:** ask *"can I legally create a second one?"* If yes, it's a
+**shared instance by convention** (Retrofit), not the Singleton pattern. And note the
+last row — being globally reachable does **not** make something a Singleton.
+
 ### ✅ When to use
 - Exactly one instance must coordinate access to a shared resource (DB, cache,
   logging, network client, preferences).
@@ -303,6 +320,22 @@ object ShapeFactory {                       // one place that knows the concrete
 
 val s = ShapeFactory.create(ShapeKind.CIRCLE, 2.0)
 ```
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **The factory method** | **Decides based on** | **Product** returned |
+|---|---|---|---|
+| `BitmapFactory.decodeFile/Stream/Resource` | static method per source | which method you call + options | `Bitmap` |
+| `Calendar.getInstance()` | static | the device **locale** | `GregorianCalendar` (or another) |
+| `NumberFormat.getCurrencyInstance()` | static | locale + which "get*Instance" | a `NumberFormat` subclass |
+| `Executors.newFixedThreadPool(n)` | static | which method + args | an `ExecutorService` impl |
+| `Integer.valueOf(n)` | static | the value (**cached** −128..127) | `Integer` (shared if small) |
+| `Uri.parse(s)` | static | the string's shape | a `Uri` subclass |
+| `Typeface.createFromAsset()` | static | the asset path | `Typeface` |
+
+**The test for any row:** **one method** hides `new` and picks the concrete class —
+usually with a `when`/`if` or an argument. **No subclassing is involved**, which is
+exactly what separates it from Factory Method.
 
 ### ✅ When to use
 - Construction logic is non‑trivial (validation, defaults, picking a subtype) and
@@ -453,6 +486,22 @@ button to make — my subclass will tell me."*
 ### 📱 In Android / libraries
 > Many APIs *named* "factory" are actually **Simple/Static Factory** (see the
 > previous section). True **Factory Method** = a subclass overrides a creation hook.
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Creator** (declares the hook) | **You override** | **Product** it returns | Who calls the hook |
+|---|---|---|---|---|
+| `ViewModelProvider.Factory` | the `Factory` interface | `create(modelClass)` | your `ViewModel` | `ViewModelProvider` |
+| `RecyclerView.Adapter` | `Adapter` (abstract) | `onCreateViewHolder()` | your `ViewHolder` | `RecyclerView` |
+| `FragmentFactory` | `FragmentFactory` | `instantiate()` | a `Fragment` | `FragmentManager` |
+| `WorkerFactory` | `WorkerFactory` | `createWorker()` | a `Worker` | `WorkManager` |
+| Retrofit `CallAdapter.Factory` | `Factory` (abstract) | `get(...)` | a `CallAdapter` | Retrofit at build time |
+| Gson `TypeAdapterFactory` | the interface | `create(gson, type)` | a `TypeAdapter` | Gson |
+| `ThreadFactory` | the interface | `newThread(r)` | a `Thread` | `ExecutorService` |
+
+**The test for any row:** the **framework decides *when*** to create; **you decide
+*what***, by overriding a method. If instead a library method picks the type from an
+argument with a `when`, that's a **Simple Factory**.
 
 ### 🔍 How Android really does it — `ViewModelProvider.Factory`
 
@@ -683,6 +732,23 @@ fun buildScreen(theme: Theme) {
 7. ↔ **Material vs Material3** — independent, *mixable* component libraries; there's
    no shared factory guaranteeing a compatible family, so not a real Abstract Factory.
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Abstract Factory** | **Family it produces** | Why the family must match |
+|---|---|---|---|
+| `XmlPullParserFactory` | the factory object | `XmlPullParser` **+** `XmlSerializer` | reader and writer must share config |
+| `AppComponentFactory` | your subclass | `Activity` + `Service` + `Receiver` + `Provider` + `Application` | one consistent instantiation policy |
+| Test doubles | `FakeDataFactory` vs `RealDataFactory` | matching repositories/data sources | never mix a fake repo with a real DB |
+| Hilt component | the generated component | all bindings in a scope | one consistent object graph |
+
+**The test for any row:** the factory must expose **two or more `create*()` methods
+producing different product types** that are **meant to be used together**. One method
+= Factory Method. Products that don't need to match = not Abstract Factory.
+
+> ⚠️ Genuine Abstract Factories are **rare** in the Android SDK. Most "families" you
+> hear cited (day/night resources, Material vs Material3) are analogies, not the
+> object‑oriented pattern.
+
 ### Kotlin shortcut
 Pass an interface with several factory functions, or a `sealed interface Theme`
 with `object` variants.
@@ -767,6 +833,23 @@ val pizza = Pizza.Builder("L")
 
 **Why chaining works:** every setter ends with `return this`, so
 `.setTitle(...)` hands the Builder straight back, ready for `.setText(...)`.
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Builder** | **Required args** (constructor) | **Optional args** (setters) | **Product** from `build()` |
+|---|---|---|---|---|
+| Notifications | `NotificationCompat.Builder` | context, channel id | title, text, icon, actions, priority… | `Notification` (immutable) |
+| Dialogs | `AlertDialog.Builder` | context | title, message, buttons, items… | `AlertDialog` |
+| Networking | `Retrofit.Builder` | — | baseUrl, client, converters, call adapters | `Retrofit` (immutable, shareable) |
+| HTTP client | `OkHttpClient.Builder` | — | interceptors, timeouts, cache, dispatcher | `OkHttpClient` |
+| Database | `Room.databaseBuilder(...)` | context, class, name | migrations, callbacks, journal mode | `RoomDatabase` |
+| Background work | `OneTimeWorkRequest.Builder` | worker class | constraints, backoff, input data, tags | `WorkRequest` |
+| URLs | `Uri.Builder` | — | scheme, authority, path, query params | `Uri` |
+
+**The test for any row:** there must be **two distinct types** — a mutable builder and
+a separate (usually immutable) product from `build()`/`create()`. If chaining just
+mutates *one* object and there's no product, that's a **fluent interface**, not a
+Builder (e.g. `Intent.putExtra()`).
 
 ### 🔍 How Android really does it — `NotificationCompat.Builder`
 
@@ -979,6 +1062,22 @@ val archer = template.copy(weapon = "bow", speed = 8)
 > between the original and the copy — mutate one and you mutate both. For true
 > independence, use immutable fields (as above) or deep‑copy nested state yourself.
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Prototype** (the original) | **How you clone** | Deep or shallow? |
+|---|---|---|---|
+| Kotlin `data class` | any UI state / model | `state.copy(field = new)` | **shallow** — nested mutables are shared |
+| `Intent(Intent)` | an existing intent | copy constructor | shallow (extras copied by reference) |
+| `Bundle(Bundle)` | an existing bundle | copy constructor | shallow — use `deepCopy()` for nested |
+| `Bitmap.copy(cfg, mut)` | a loaded bitmap | `copy()` | **deep** — new pixel buffer |
+| `Paint(Paint)`, `Rect(Rect)`, `Matrix(Matrix)` | a configured object | copy constructor | deep enough (value types) |
+| `Drawable.constantState.newDrawable()` | a loaded drawable | `newDrawable()` | **shares** state — call `mutate()` first! |
+| MVI reducers | previous screen state | `copy()` in the reducer | shallow (fine — state is immutable) |
+
+**The test for any row:** you produce a new object **from an existing configured
+one**, rather than building it from scratch. **Always ask "deep or shallow?"** — the
+`Drawable.mutate()` row is a real bug source: tint one drawable and you tint them all.
+
 ### ✅ When to use
 - Object creation is **expensive** (heavy computation, DB/network) and you already
   have a good instance to copy.
@@ -1163,6 +1262,23 @@ class UserActivity : AppCompatActivity() {
 | Centralised object graph & scoping | Error messages can be cryptic |
 | Easy to swap implementations | Overkill for tiny apps |
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android tool | **Injector** (who wires) | **Client** (who receives) | **Dependency** given | Injection style |
+|---|---|---|---|---|
+| Hilt | generated components | `@HiltViewModel` ViewModel | repositories, use cases | constructor |
+| Hilt | generated components | `@AndroidEntryPoint` Activity/Fragment | anything `@Inject`‑ed | **field** (you don't build Activities) |
+| Dagger 2 | `@Component` | any `@Inject constructor` class | whole graph | constructor |
+| Manual DI | your `AppContainer` in `Application` | ViewModel factories | repositories | constructor, passed by hand |
+| `@AssistedInject` | Hilt + generated factory | a ViewModel needing a runtime id | graph deps **+** runtime args | constructor (mixed) |
+| `HiltWorker` | `HiltWorkerFactory` | your `Worker` | repositories | constructor via factory |
+| Testing | `@TestInstallIn` / `@BindValue` | the class under test | **fakes** | replaces a binding |
+
+**The test for any row:** the class **declares what it needs** and **never constructs
+it**. If a class reaches out to fetch its own dependency (`ServiceLocator.get()`,
+`getSystemService()`, a global Koin `get()`), that's **Service Locator** — convenient,
+but the dependency is hidden from the constructor and harder to fake.
+
 ### 🔍 How Android really does it — the Hilt object graph
 
 The best way to understand DI is to see the **whole graph** Hilt builds for you:
@@ -1291,6 +1407,26 @@ class ConnectionPool(size: Int, private val factory: () -> Connection) {
     fun release(conn: Connection) { free.addLast(conn) }
 }
 ```
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Pool** (who lends) | **Reusable object** | Borrow | Return |
+|---|---|---|---|---|
+| `RecyclerView` | `RecycledViewPool` | `ViewHolder` (+ its view tree) | scroll‑in → reuse or `onCreateViewHolder` | scroll‑out → `onViewRecycled` |
+| Handler messages | `Message`'s static pool | `Message` | `Message.obtain()` | `recycle()` (the Looper does it) |
+| Threads | `ThreadPoolExecutor` | worker `Thread` | `execute(task)` | task finishes, thread idles |
+| Image loading | Glide `BitmapPool` | `Bitmap` memory | decode needs a bitmap | image released |
+| Androidx utility | `Pools.SimplePool` | anything you choose | `acquire()` | `release(obj)` |
+| Networking | OkHttp `ConnectionPool` | keep‑alive socket | new request to same host | request completes |
+| Touch/velocity | — | `MotionEvent`, `VelocityTracker` | `obtain()` | `recycle()` |
+
+**The test for any row:** the object is **mutable**, used by **one owner at a time**,
+and **given back** when done. Contrast with Flyweight, where an **immutable** object
+is shared by **everyone at once** and never returned.
+
+> ⚠️ **The bug this pattern causes:** a reused object still holds the **previous**
+> user's data. That's why you must reset every field in `onBindViewHolder` — and why
+> "wrong image on the wrong row" is the classic RecyclerView bug.
 
 ### 🔍 How Android really does it — `RecyclerView` recycling
 
