@@ -32,22 +32,108 @@ other. Neither the laptop nor the socket changes.
 classDiagram
     class Target {
         <<interface>>
-        +request() void
-    }
-    class Client
-    class Adaptee {
-        +specificRequest() void
+        +request()
     }
     class Adapter {
-        -adaptee Adaptee
-        +request() void
+        -adaptee
+        +request()
     }
-    Target <|.. Adapter
-    Adapter --> Adaptee : wraps & delegates
-    Client ..> Target : uses
+    class Adaptee {
+        +specificRequest()
+    }
+    Target <|.. Adapter : promises what client wants
+    Adapter --> Adaptee : secretly calls the old API
+    Client ..> Target : only ever sees this
 ```
 
-`Adapter.request()` internally calls `adaptee.specificRequest()` — translating.
+### 🤔 The diagram in plain English
+| Box | Who it is in real life |
+|-----|------------------------|
+| **Client** | Your code. Wants one shape of API. |
+| **Target** | The interface your code *wants* to call. |
+| **Adaptee** | The awkward/legacy class you're stuck with. |
+| **Adapter** | The translator in the middle. |
+
+**Read it as one sentence:** *the Client calls `request()` on the Target; the Adapter
+implements Target, and inside, it converts that into `specificRequest()` on the
+Adaptee.* The Client never learns the Adaptee exists.
+
+### 🔍 How Android really does it — `InputStreamReader`
+
+Reading a text file gives you **bytes**, but you want **characters**.
+`InputStreamReader` is the adapter that bridges the two worlds:
+
+```mermaid
+classDiagram
+    class Reader {
+        <<abstract>>
+        +read() char
+    }
+    class InputStreamReader {
+        -in InputStream
+        -decoder CharsetDecoder
+        +read() char
+    }
+    class InputStream {
+        <<abstract>>
+        +read() byte
+    }
+    class FileInputStream
+
+    Reader <|-- InputStreamReader : IS the char API
+    InputStream <|-- FileInputStream
+    InputStreamReader --> InputStream : HAS the byte source
+```
+
+**The flow, step by step:**
+1. Your code wants characters → it calls `reader.read()` (the **Target** API).
+2. `InputStreamReader` (the **Adapter**) receives that call.
+3. Internally it asks the wrapped `FileInputStream` (the **Adaptee**) for **bytes**.
+4. It runs those bytes through a `CharsetDecoder` (e.g. UTF‑8) — **this decoding is
+   the actual "adaptation"**.
+5. It hands your code back a `char`.
+
+```kotlin
+val reader = InputStreamReader(FileInputStream("a.txt"), Charsets.UTF_8)
+//           └── Adapter ────┘ └── Adaptee ──────────┘
+reader.readText()   // you think in characters; bytes are somebody else's problem
+```
+
+### 🔍 How Android really does it — `RecyclerView.Adapter` (the ≈ case)
+
+This is the one everybody names, so it's worth seeing precisely *what* it adapts:
+
+```mermaid
+classDiagram
+    class RecyclerView {
+        +setAdapter(Adapter)
+    }
+    class Adapter~VH~ {
+        <<abstract>>
+        +getItemCount() int
+        +onCreateViewHolder() VH
+        +onBindViewHolder(VH, pos)
+    }
+    class UserAdapter {
+        -users List~User~
+    }
+    class ViewHolder {
+        +itemView View
+    }
+
+    Adapter <|-- UserAdapter : you implement
+    RecyclerView --> Adapter : asks 3 questions
+    UserAdapter --> ViewHolder : fills with data
+```
+
+**The flow:** `RecyclerView` knows nothing about `User`. It only asks three
+questions — *"how many?"*, *"make me a row"*, *"put item 5 into this row"*. Your
+`UserAdapter` translates `List<User>` into answers.
+
+> ⚠️ **Why it's tagged ≈ and not ✅:** a textbook GoF adapter wraps *one* existing
+> object to match *one* interface. `RecyclerView.Adapter` also **creates and binds
+> views**, so it's really "adapter + factory + binder". The *spirit* matches (data →
+> views), the strict structure doesn't.
 
 ### Kotlin example
 
@@ -294,6 +380,75 @@ val screen = Container("Screen")
 screen.render()
 ```
 
+### 🔍 How Android really does it — `View` / `ViewGroup`
+
+The entire Android UI is one giant Composite. This is the clearest example in the
+whole SDK:
+
+```mermaid
+classDiagram
+    class View {
+        +measure()
+        +layout()
+        +draw(Canvas)
+    }
+    class TextView
+    class Button
+    class ViewGroup {
+        <<abstract>>
+        -children View[]
+        +addView(View)
+        +draw(Canvas)
+    }
+    class LinearLayout
+    class ConstraintLayout
+
+    View <|-- TextView : LEAF
+    View <|-- Button : LEAF
+    View <|-- ViewGroup : IS a View...
+    ViewGroup --> View : ...and HAS Views
+    ViewGroup <|-- LinearLayout
+    ViewGroup <|-- ConstraintLayout
+```
+
+**The double role is everything:** `ViewGroup` **extends** `View` *and* **contains**
+`View`s. That's why a `LinearLayout` can sit inside another `LinearLayout` — a
+container is itself a valid child.
+
+**The flow when a frame is drawn:**
+1. The system calls `draw()` on the **root** view — one call.
+2. If it's a **leaf** (`TextView`), it paints itself and stops.
+3. If it's a **`ViewGroup`**, it paints its background, then **loops over children
+   and calls `draw()` on each** — recursion.
+4. The whole tree renders without anyone writing a type check.
+
+```
+DecorView                    ← ViewGroup
+└── LinearLayout             ← ViewGroup (a child that is also a parent)
+    ├── TextView             ← leaf
+    ├── Button               ← leaf
+    └── ConstraintLayout     ← ViewGroup
+        └── ImageView        ← leaf
+```
+
+> 💡 **This is why `measure`/`layout`/`draw` are "expensive when nested"** — each
+> level is another full recursion over the subtree. Composite explains Android's
+> flat‑hierarchy performance advice.
+
+### 🔍 How Android really does it — `AnimatorSet`
+
+```kotlin
+AnimatorSet().apply {
+    playTogether(
+        ObjectAnimator.ofFloat(view, "alpha", 0f, 1f),   // leaf
+        AnimatorSet().apply { /* nested set */ },        // composite inside composite
+    )
+    start()   // ONE call starts the whole tree
+}
+```
+`AnimatorSet` *is an* `Animator` and *holds* `Animator`s — same double role, so
+`start()` cascades down the tree exactly like `draw()` does.
+
 ### ✅ When to use
 - You have a **part‑whole hierarchy** (trees): UI views, menus, file systems,
   org charts, scene graphs.
@@ -407,6 +562,92 @@ val order = Sugar(Milk(SimpleCoffee()))
 println("${order.desc()} = \$${order.cost()}")   // Coffee + Milk + Sugar = $2.7
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Coffee** | The interface everyone speaks — plain *and* decorated coffee both. |
+| **SimpleCoffee** | The plain thing at the centre of the onion. |
+| **CoffeeDecorator** | The base wrapper: "I **am** a Coffee **and** I **hold** a Coffee." |
+| **Milk / Sugar** | Individual layers, each adding a little behaviour. |
+
+**The key trick:** `CoffeeDecorator` both **implements** `Coffee` *and* **holds** one
+(note the two arrows). That's what lets you stack wrappers forever —
+`Sugar(Milk(SimpleCoffee()))` — and still pass the result anywhere a `Coffee` is
+expected.
+
+### 🔍 How Android really does it — `ContextWrapper`
+
+Ever wondered why an `Activity` *is a* `Context`? It's a decorator chain:
+
+```mermaid
+classDiagram
+    class Context {
+        <<abstract>>
+        +getResources()
+        +getTheme()
+    }
+    class ContextWrapper {
+        -mBase Context
+        +getResources()
+    }
+    class ContextThemeWrapper {
+        -mTheme Theme
+        +getTheme()
+    }
+    class Activity
+
+    Context <|-- ContextWrapper : IS a Context
+    ContextWrapper --> Context : HAS a Context (mBase)
+    ContextWrapper <|-- ContextThemeWrapper : adds theming
+    ContextThemeWrapper <|-- Activity : adds lifecycle + UI
+```
+
+**The flow, step by step:**
+1. You call `activity.getResources()`.
+2. `Activity` doesn't implement most `Context` methods itself.
+3. The call reaches `ContextWrapper`, which **forwards it to `mBase`** — the real
+   `ContextImpl` the system created.
+4. But `getTheme()` is **intercepted** by `ContextThemeWrapper`, which returns the
+   *Activity's* theme instead of the app's.
+
+That interception is the whole point: **same `Context` API, extra behaviour layered
+on** — and it's exactly why an Activity context is themed while an Application
+context isn't. Different decorators in the chain.
+
+### 🔍 How Android really does it — `java.io` streams
+
+The classic stack, and it reads just like the coffee code:
+
+```mermaid
+classDiagram
+    class InputStream {
+        <<abstract>>
+        +read() int
+    }
+    class FileInputStream
+    class BufferedInputStream {
+        -in InputStream
+        -buf byte[]
+    }
+    class GZIPInputStream {
+        -in InputStream
+    }
+    InputStream <|-- FileInputStream : the real source
+    InputStream <|-- BufferedInputStream : adds buffering
+    InputStream <|-- GZIPInputStream : adds decompression
+    BufferedInputStream --> InputStream : wraps
+    GZIPInputStream --> InputStream : wraps
+```
+
+```kotlin
+val stream = GZIPInputStream(BufferedInputStream(FileInputStream("data.gz")))
+//           └─ decompress ─┘└─ buffer ─────────┘└─ raw bytes ─────────────┘
+```
+
+**Read one byte and it travels right‑to‑left:** file → buffered in chunks →
+decompressed → handed to you. Each layer does exactly one job, and *you* pick the
+layers — that's Decorator.
+
 ### ✅ When to use
 - You want to add features to *individual objects* at runtime, not to a whole class.
 - Subclassing would explode into many combinations.
@@ -517,6 +758,60 @@ class MediaPlayerFacade {
 
 MediaPlayerFacade().play("song.mp3")   // client complexity: one line
 ```
+
+### 🔍 How Android really does it — Glide
+
+`Glide.with(ctx).load(url).into(imageView)` is one line hiding an enormous subsystem:
+
+```mermaid
+classDiagram
+    class Glide {
+        +with(context)$ RequestManager
+    }
+    class RequestManager {
+        +load(url) RequestBuilder
+    }
+    class Engine
+    class HttpFetcher
+    class MemoryCache
+    class DiskCache
+    class BitmapDecoder
+    class LifecycleListener
+
+    YourCode ..> Glide : ONE call
+    Glide --> RequestManager
+    RequestManager --> Engine
+    Engine --> MemoryCache : 1. already in RAM?
+    Engine --> DiskCache : 2. on disk?
+    Engine --> HttpFetcher : 3. download
+    Engine --> BitmapDecoder : 4. decode + resize
+    Engine --> LifecycleListener : 5. cancel if screen dies
+```
+
+**What that one line actually triggers:**
+1. Check the **memory cache** — hit? show instantly, done.
+2. Check the **disk cache** — hit? decode and show.
+3. Otherwise **download** on a background thread.
+4. **Decode and resize** the bitmap to fit the target `ImageView`.
+5. **Watch the lifecycle** and cancel automatically if the Activity/Fragment dies.
+
+You touch **none** of those five classes. That's a facade: a new, simpler front door
+over a subsystem you'd otherwise have to orchestrate by hand.
+
+### 🔍 How Android really does it — `ContextCompat`
+
+A tiny facade, but one you use constantly — it hides **API‑level branching**:
+
+```kotlin
+// Without the facade you'd write this everywhere:
+val color = if (Build.VERSION.SDK_INT >= 23) context.getColor(R.color.red)
+            else context.resources.getColor(R.color.red)
+
+// With the facade:
+val color = ContextCompat.getColor(context, R.color.red)
+```
+
+Same idea, smaller scale: **one clean call in front of messy conditional logic.**
 
 ### Facade vs Adapter?
 - **Adapter** changes an interface to match what a client *expects* (translation).
@@ -735,6 +1030,87 @@ img.display()                      // reuses — no reload
 > ⚠️ This hand‑rolled proxy is **not thread‑safe** — two threads could both see
 > `real == null` and load twice. Guard with a lock, or just use `by lazy { }` (the
 > Kotlin shortcut below), which is thread‑safe by default.
+
+### 🔍 How Android really does it — Retrofit's dynamic proxy
+
+This is the most impressive proxy in Android. You write an **interface with no
+implementation**, and calling it performs HTTP:
+
+```kotlin
+interface UserApi {
+    @GET("users/{id}")
+    suspend fun getUser(@Path("id") id: String): UserDto
+}
+
+val api = retrofit.create(UserApi::class.java)   // ← who implements this?!
+api.getUser("42")
+```
+
+```mermaid
+classDiagram
+    class UserApi {
+        <<interface>>
+        +getUser(id) UserDto
+    }
+    class DynamicProxy {
+        +invoke(method, args)
+    }
+    class ServiceMethod {
+        +parse annotations
+    }
+    class OkHttpClient
+
+    UserApi <|.. DynamicProxy : generated at RUNTIME
+    DynamicProxy --> ServiceMethod : what does @GET say?
+    ServiceMethod --> OkHttpClient : builds + sends request
+```
+
+**The flow, step by step:**
+1. `retrofit.create()` calls `java.lang.reflect.Proxy.newProxyInstance()` — the JVM
+   **manufactures a class at runtime** that implements `UserApi`.
+2. You call `api.getUser("42")`. There's no real method body, so the call lands in
+   the proxy's single `invoke(method, args)` hook.
+3. Retrofit reads the **annotations** on that method (`@GET("users/{id}")`).
+4. It builds an HTTP request, substituting `{id}` with `"42"`.
+5. OkHttp sends it; the response is converted to `UserDto` and returned.
+
+**Why this is a Proxy and not a Facade:** the object you hold has *exactly* the
+`UserApi` interface — same methods, same signatures. It simply **controls what
+happens** when you call them.
+
+### 🔍 How Android really does it — AIDL across processes
+
+```mermaid
+classDiagram
+    class IMyService {
+        <<interface>>
+        +doWork()
+    }
+    class Stub_Proxy {
+        -mRemote IBinder
+        +doWork()
+    }
+    class Stub {
+        <<abstract>>
+        +onTransact()
+    }
+    class MyServiceImpl {
+        +doWork()
+    }
+
+    IMyService <|.. Stub_Proxy : lives in CLIENT process
+    IMyService <|.. Stub
+    Stub <|-- MyServiceImpl : lives in SERVICE process
+    Stub_Proxy --> Stub : marshals across the Binder
+```
+
+**The flow:** the client calls `doWork()` on a local **`Stub.Proxy`**. It packs the
+arguments into a `Parcel`, sends them over the Binder driver, and the **`Stub`** in
+the other process unpacks them and calls the real implementation. The client's code
+looks like a normal local method call — that's the proxy doing its job.
+
+> 🔑 **Remember the direction:** client holds the **Proxy**; the service implements
+> the **Stub**. Many tutorials state this backwards.
 
 ### ✅ When to use
 - **Lazy‑load** a heavy resource (image, connection) only when needed.
