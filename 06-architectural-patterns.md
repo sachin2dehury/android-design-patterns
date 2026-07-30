@@ -79,6 +79,20 @@ classDiagram
     View --> Controller : user input
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Model** | The data + business rules. Knows nothing about screens. |
+| **View** | What's drawn. Ideally passive. |
+| **Controller** | Takes user input and updates the Model. |
+
+**Follow the loop:** input → Controller → Model → View → input again.
+
+⚠️ **Why this breaks on Android:** the triangle assumes the View can observe the Model
+directly and that the Controller is separate. But an `Activity` **is** the view *and*
+receives the input — so it collapses into two roles at once. That collapse is exactly
+how the God Activity is born, and why MVP and MVVM were invented.
+
 ### ✅ When to use / 🚫 When to avoid
 - ✅ Tiny apps, or learning the concept. Fine for simple screens.
 - 🚫 Real Android apps — the Controller/View split is muddy; testing is hard.
@@ -147,6 +161,21 @@ classDiagram
     UserPresenter --> UserRepository : fetches
     UserActivity --> UserPresenter : forwards actions
 ```
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **ContractView** | An interface of dumb commands: `showUsers()`, `showError()`. |
+| **UserActivity** | Implements that interface. Contains **no logic** — it just draws. |
+| **UserPresenter** | All the logic. **Zero Android imports** → plain JUnit testable. |
+| **UserRepository** | Where data comes from. |
+
+**Why the interface exists:** the Presenter talks to `ContractView`, not to
+`UserActivity`. In a test you pass a `FakeView` and assert `showUsers()` was called —
+no emulator required. That testability was MVP's whole selling point.
+
+⚠️ **And its cost:** the Presenter **holds a reference** to the View, so you must
+`detachView()` when the screen stops or you leak the Activity.
 
 ### Kotlin example
 
@@ -268,6 +297,24 @@ classDiagram
 
 *(The arrow ViewModel→View is **not** a direct reference — it's the observable
 stream the View subscribes to.)*
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **View** | Activity / Fragment / Composable. **Dumb**: observe state, draw it. |
+| **UserViewModel** | Holds UI state, survives rotation, calls the repository. |
+| `_state` (private) | The **mutable** state — only the ViewModel can change it. |
+| `state` (public) | The **read‑only** stream the View subscribes to. |
+| **UserRepository** | Where the data comes from. |
+
+**The one arrow that matters:** MVP's Presenter *holds* the View; the ViewModel
+**holds nothing**. Data reaches the UI by being *emitted*, not pushed. That single
+change removes leaks, removes the `Contract` interfaces, and lets the ViewModel
+outlive the screen.
+
+**The two‑way loop:**
+- **Up:** the View calls plain functions (`viewModel.loadUsers()`).
+- **Down:** the View *observes* `state` and re‑renders whenever it changes.
 
 ### Kotlin example (StateFlow + Jetpack ViewModel)
 
@@ -470,6 +517,19 @@ flowchart LR
     V -->|next action| U
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Intent** | A user action, modelled as an object (`Increment`, `Submit`). |
+| **Reducer** | A pure function: `(oldState, intent) → newState`. |
+| **State** | **One immutable object** describing the *entire* screen. |
+| **View** | Renders that state. Sends intents. Nothing else. |
+
+**It's a circle, and it only turns one way.** There is no path from View back to State
+except by sending an Intent — which is precisely what makes MVI predictable: to know
+why the screen looks like it does, you only need the last state and the intent that
+produced it.
+
 - Everything the screen needs is in **one `State` data class** (single source of truth).
 - The View sends **Intents** (events) up; the ViewModel **reduces** them into a new
   State; the View renders that State. Data flows **one way**, always.
@@ -644,6 +704,21 @@ classDiagram
     UserRepositoryImpl --> LocalDataSource : cache / DB
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **UserRepository** | The **interface** — all the ViewModel ever sees. |
+| **UserRepositoryImpl** | The one class that knows about network *and* database. |
+| **RemoteDataSource** | Retrofit — the internet. |
+| **LocalDataSource** | Room — the cache. |
+
+**The value is the boundary:** everything above the interface is blissfully ignorant
+of *where* data comes from. Switch Retrofit→Ktor, add a memory cache, or go
+offline‑first, and **not one ViewModel changes**.
+
+**One sentence:** *one class owns the answer to "where does this data come from?", so
+nobody else has to ask.*
+
 ### Kotlin example (offline‑first: DB is the source of truth)
 
 ```kotlin
@@ -774,6 +849,19 @@ classDiagram
 The use case combines **two** repositories — logic that would otherwise bloat the
 ViewModel and be duplicated in every screen that needs it.
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **NewsViewModel** | UI state only — it just *invokes* the use case. |
+| **GetVisibleNewsUseCase** | One business rule: *"news, minus blocked topics."* |
+| **NewsRepository / SettingsRepository** | Two data sources it combines. |
+
+**Why not put this in the ViewModel?** Because the moment a *second* screen needs
+"visible news", you'd copy the filtering logic — and the two copies would drift. The
+use case is the single home for that rule.
+
+**One sentence:** *one class, one business action, reusable by any ViewModel.*
+
 ### How it works
 When logic is complex or **reused across ViewModels**, extract it into a Use Case like
 `GetTrendingNewsUseCase`. It's optional — add it only when a ViewModel gets too busy or
@@ -871,6 +959,18 @@ classDiagram
 ```
 
 ### Why bother with 2–3 models for "the same" thing?
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **UserDto** | The **network** shape — `snake_case`, everything nullable. |
+| **User** | The **domain** shape — clean, non‑null, what your logic wants. |
+| **UserUiModel** | The **display** shape — pre‑formatted strings. |
+| **Mappers** | The small functions converting between them at each border. |
+
+**The mappers are the seams.** Without them, a backend renaming `full_name` would
+break your Compose code. With them, exactly **one function** changes.
+
 Because each layer has different needs:
 - **DTO** (data layer) matches the JSON/DB exactly — nullable fields, snake_case,
   server quirks.
@@ -963,6 +1063,23 @@ flowchart TD
 > **Domain**, but the class that implements it lives in **Data**. So the arrow from
 > Data points **inward**, even though data flows outward. That inversion is
 > [DIP](02-solid-principles.md#d--dependency-inversion-principle-dip) doing the work.
+
+### 🤔 The diagram in plain English
+| Layer | Who it is | Allowed to know |
+|-------|-----------|-----------------|
+| 🟦 **Presentation** | Activities, Composables, ViewModels | Domain only |
+| 🟩 **Domain** | Entities, use cases, **repository interfaces** | **nothing** — pure Kotlin |
+| 🟨 **Data** | Room, Retrofit, repository *implementations* | Domain only |
+
+**Read every arrow — they all point inward (toward Domain), never outward.** That one
+rule is the whole architecture:
+- Presentation → Domain ✅
+- Data → Domain ✅
+- Domain → *anything* ❌ **never**
+
+**The payoff in one sentence:** *your business rules don't know Android exists, so
+they can't break when Android changes* — and they test in milliseconds with plain
+JUnit.
 
 ### 🔍 How Android really does it — a multi‑module app
 
