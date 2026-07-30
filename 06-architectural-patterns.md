@@ -93,6 +93,17 @@ directly and that the Controller is separate. But an `Activity` **is** the view 
 receives the input — so it collapses into two roles at once. That collapse is exactly
 how the God Activity is born, and why MVP and MVVM were invented.
 
+### 🧩 How this maps onto Android
+
+| MVC role | Classic MVC | What it collapses into on Android |
+|---|---|---|
+| **Model** | data + rules | a data class / manager — this part works fine |
+| **View** | passive display | the XML layout **and** the Activity that binds it |
+| **Controller** | handles input | **also the Activity** (it receives clicks) |
+
+**The problem in one row:** View and Controller land in the *same class*. That's why
+"MVC on Android" usually means a God Activity, and why the community moved on.
+
 ### ✅ When to use / 🚫 When to avoid
 - ✅ Tiny apps, or learning the concept. Fine for simple screens.
 - 🚫 Real Android apps — the Controller/View split is muddy; testing is hard.
@@ -202,6 +213,19 @@ class UserActivity : AppCompatActivity(), UserView {
     override fun showUsers(users: List<User>) { /* adapter.submit(users) */ }
 }
 ```
+
+### 🧩 How each Android piece maps onto the pattern
+
+| MVP role | What it is in an Android app | Testable without a device? |
+|---|---|---|
+| **View interface** | `interface UserView { fun showUsers(...) }` — a "Contract" | n/a (it's the seam) |
+| **View impl** | `Activity`/`Fragment` implementing it | ❌ needs a device |
+| **Presenter** | `UserPresenter` — all logic, **no Android imports** | ✅ plain JUnit |
+| **Model** | repository / data source | ✅ |
+| **Library variants** | Mosby (`MvpView`/`MvpPresenter`), Moxy (adds view‑state) | ✅ |
+
+**The test:** if your "Presenter" imports `android.view` or `Context`, it isn't one —
+the whole point is that it's a plain Kotlin class you can unit‑test.
 
 ### 🔍 Why MVP lost to MVVM (see it in the diagram)
 
@@ -376,6 +400,22 @@ fun UsersScreen(viewModel: UsersViewModel = viewModel()) {
     }
 }
 ```
+
+### 🧩 How each Android piece maps onto the pattern
+
+| MVVM role | Views‑based app | Compose app |
+|---|---|---|
+| **View** | `Activity` / `Fragment` + XML | `@Composable` function |
+| **Observing** | `observe(viewLifecycleOwner)` or `repeatOnLifecycle` + `collect` | `collectAsStateWithLifecycle()` |
+| **ViewModel** | Jetpack `ViewModel` (`by viewModels()`) | same (`hiltViewModel()`) |
+| **Observable state** | `LiveData<UiState>` | `StateFlow<UiState>` |
+| **Events up** | `viewModel.onRefresh()` | the same function call |
+| **Model** | `Repository` → Room / Retrofit | identical |
+| **Survives rotation** | ✅ the ViewModel | ✅ |
+| **Survives process death** | `SavedStateHandle` | `SavedStateHandle` / `rememberSaveable` |
+
+**The test:** search your ViewModel for `View`, `Context`, `Activity` or `findViewById`.
+If you find any, it isn't MVVM yet — the ViewModel must be ignorant of the UI.
 
 ### 🔍 The full picture — one user tap, end to end
 
@@ -574,6 +614,20 @@ class CounterViewModel : ViewModel() {
 }
 ```
 
+### 🧩 How each Android piece maps onto the pattern
+
+| MVI role | Typical Android implementation | Library equivalents |
+|---|---|---|
+| **Intent** (user action) | `sealed interface UiEvent` + `onEvent(e)` | Orbit `intent {}`, Mavericks actions |
+| **Reducer** | `_state.update { it.copy(...) }` | Orbit `reduce {}`, a Redux reducer |
+| **State** | one `data class UiState` in a `StateFlow` | Mavericks `MavericksState`, Orbit `Container` |
+| **View** | Compose reading `collectAsStateWithLifecycle()` | same |
+| **Side effect** | `Channel`/`SharedFlow` for nav & snackbars | Orbit `postSideEffect` |
+
+**The test:** can you describe the whole screen with **one value**, and reproduce any
+bug by replaying a list of intents? If state is spread across several fields, you're
+doing MVVM — which is fine, just not MVI.
+
 ### 🔍 The MVI loop in practice — a search screen
 
 Watch how **every** interaction becomes an Intent, and **every** result is one new
@@ -753,6 +807,22 @@ class DefaultUserRepository(
 }
 ```
 
+### 🧩 How each Android piece maps onto the pattern
+
+| Repository role | Typical Android implementation |
+|---|---|
+| **The interface** | `interface UserRepository` (ideally in the domain layer) |
+| **The implementation** | `DefaultUserRepository @Inject constructor(api, dao)` |
+| **Remote data source** | Retrofit service, Firebase, gRPC |
+| **Local data source** | Room DAO, DataStore, an in‑memory cache |
+| **Source of truth** | usually the **DAO's `Flow`** (offline‑first) |
+| **Sync trigger** | `refresh()`, `WorkManager`, pull‑to‑refresh |
+| **Paged data** | Paging 3 `RemoteMediator` (network + DB together) |
+| **In tests** | `FakeUserRepository` implementing the same interface |
+
+**The test:** your ViewModel must not know **where** data comes from. If it imports
+Retrofit or Room, the repository boundary has leaked.
+
 ### 🔍 How Android really does it — offline‑first with Room + Retrofit
 
 The rule that makes offline‑first work: **the UI only ever reads from the database.**
@@ -877,6 +947,23 @@ use case is the single home for that rule.
 
 **One sentence:** *one class, one business action, reusable by any ViewModel.*
 
+### 🧩 How each Android piece maps onto the pattern
+
+| Use Case role | Typical Android implementation |
+|---|---|
+| **Naming** | `GetVisibleNewsUseCase`, `RefreshFeedUseCase` (verb + noun) |
+| **Entry point** | a single `operator fun invoke()` → callers write `getNews()` |
+| **Returns a stream** | `Flow<T>` when the UI should keep observing |
+| **One‑shot action** | `suspend operator fun invoke(): Result<T>` |
+| **Dependencies** | one or more **repository interfaces**, injected |
+| **Where it lives** | `:core:domain` — pure Kotlin, no Android imports |
+| **Used by** | ViewModels (often several — that's the point) |
+| **In tests** | plain JUnit with fake repositories |
+
+**The test:** a use case earns its place when it either **combines multiple sources**
+or is **reused by more than one ViewModel**. One that just forwards a single
+repository call is pure ceremony — skip it.
+
 ### How it works
 When logic is complex or **reused across ViewModels**, extract it into a Use Case like
 `GetTrendingNewsUseCase`. It's optional — add it only when a ViewModel gets too busy or
@@ -972,6 +1059,23 @@ classDiagram
     Mappers ..> User : produces
     Mappers ..> UserUiModel : produces
 ```
+
+### 🧩 How each Android piece maps onto the pattern
+
+| Boundary | From → To | Typical implementation |
+|---|---|---|
+| Network → domain | `UserDto` → `User` | `fun UserDto.toDomain()` extension |
+| Domain → database | `User` → `UserEntity` | `fun User.toEntity()` |
+| Database → domain | `UserEntity` → `User` | `fun UserEntity.toDomain()` |
+| Domain → UI | `User` → `UserUiModel` | `fun User.toUi()` (formats strings) |
+| Custom column types | `LocalDate` ↔ `Long` | Room `@TypeConverter` |
+| JSON ↔ objects | JSON → `UserDto` | Moshi/Gson adapters (generated) |
+| Streams | `Flow<Entity>` → `Flow<Domain>` | `.map { it.toDomain() }` |
+| Paged data | `PagingData<Entity>` | `pagingData.map { it.toDomain() }` |
+
+**The test:** each mapper sits at **exactly one layer boundary** and knows both sides.
+If a Compose function reads `user.full_name`, a DTO has escaped into the UI — you're
+missing a mapper.
 
 ### Why bother with 2–3 models for "the same" thing?
 
@@ -1095,6 +1199,22 @@ rule is the whole architecture:
 **The payoff in one sentence:** *your business rules don't know Android exists, so
 they can't break when Android changes* — and they test in milliseconds with plain
 JUnit.
+
+### 🧩 How each Android piece maps onto the pattern
+
+| Clean layer | Gradle module | What lives there | Android SDK allowed? |
+|---|---|---|---|
+| **Entities / domain models** | `:core:domain` | `data class User`, business rules | ❌ never |
+| **Use cases** | `:core:domain` | `GetUserUseCase` | ❌ never |
+| **Ports (interfaces)** | `:core:domain` | `interface UserRepository` | ❌ never |
+| **Interface adapters** | `:core:data` | `DefaultUserRepository`, mappers | ✅ |
+| **Frameworks / drivers** | `:core:network`, `:core:database` | Retrofit, Room | ✅ |
+| **Presentation** | `:feature:*` | ViewModels, Compose screens | ✅ |
+| **Composition root** | `:app` | Hilt modules binding ports → impls | ✅ |
+
+**The test:** open `:core:domain`'s `build.gradle.kts`. If it applies
+`com.android.library` or depends on Room/Retrofit, the architecture isn't clean —
+Gradle should make the violation **impossible to compile**, not just discouraged.
 
 ### 🔍 How Android really does it — a multi‑module app
 
