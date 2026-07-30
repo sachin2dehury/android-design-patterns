@@ -172,6 +172,25 @@ println(source.toJson())
 | Separates conversion from business logic | Too many adapters = confusing |
 | Single Responsibility & Open/Closed | Slight indirection cost |
 
+### 🧩 How each Android example maps onto the pattern
+
+This is the table to read if you're wondering *"why is that an Adapter?"* — every row
+fills in the same three roles from the UML:
+
+| Android API | **Target** (what the client wants) | **Adaptee** (what already exists) | The actual translation |
+|---|---|---|---|
+| `InputStreamReader` | `Reader` — characters | `InputStream` — bytes | charset decoding (UTF‑8 → chars) |
+| `Arrays.asList(arr)` | `List<T>` | `T[]` array | index lookups → array slots |
+| `CursorWrapper` | `Cursor` | another `Cursor` | column remapping / filtering |
+| `RecyclerView.Adapter` | "rows RecyclerView can show" | your `List<User>` | position → bound `ViewHolder` |
+| Retrofit `CallAdapter` | `Flow` / `Single` / `CompletableFuture` | Retrofit's `Call<T>` | callback → your async type |
+| Room `@TypeConverter` | a DB primitive (`Long`) | your `LocalDate` | object ↔ storable value |
+| `WindowInsetsCompat` | one modern inset API | different per‑API‑level insets | version branching hidden |
+
+**The test for any row:** if you can name a *Target* and an *Adaptee* that existed
+**independently** and something in the middle translating between them, it's an
+Adapter.
+
 ### 📱 In Android / libraries — *another everyday pattern*
 1. ✅ **`java.io.InputStreamReader`** — adapts a byte `InputStream` to a char
    `Reader`. Textbook object adapter.
@@ -283,6 +302,21 @@ class Circle(renderer: Renderer, private val radius: Float) : Shape(renderer) {
 println(Circle(VectorRenderer(), 5f).draw())
 println(Circle(RasterRenderer(), 5f).draw())
 ```
+
+### 🧩 How each Android example maps onto the pattern
+
+| Example | **Abstraction** (the stable *what*) | **Implementor** (the swappable *how*) | Why they must vary separately |
+|---|---|---|---|
+| JDBC‑style APIs | `Connection`, `Statement` | vendor driver (MySQL, Postgres) | apps and DB vendors ship independently |
+| `WorkManager` | `WorkRequest` / `Worker` API | `JobScheduler` vs `AlarmManager` backend | one API, many OS versions |
+| Media playback | `Player` interface | `ExoPlayer` renderers / decoders | same controls, different codecs |
+| Your own code | `Shape` | `Renderer` (vector vs raster) | shapes ×renderers would explode |
+
+**The test for any row:** you must have **two dimensions that both grow**. If only one
+side ever varies, you want plain inheritance or Strategy — not Bridge.
+
+> ⚠️ Bridge is genuinely **rare** in app code; most "Bridge" examples online are
+> really Strategy. Don't force it.
 
 ### ✅ When to use
 - Two dimensions vary independently (shape×renderer, message×transport,
@@ -495,6 +529,20 @@ AnimatorSet().apply {
 | Easy to add new node types | Type safety of children is looser |
 | Natural recursion | Can hide costly deep traversals |
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Component** (shared contract) | **Leaf** | **Composite** (is‑a *and* has‑a) |
+|---|---|---|---|
+| Android UI | `View` | `TextView`, `Button`, `ImageView` | `ViewGroup` → `LinearLayout`, `ConstraintLayout` |
+| Drawables | `Drawable` | `BitmapDrawable`, `ColorDrawable` | `LayerDrawable`, `DrawableContainer` |
+| Animations | `Animator` | `ObjectAnimator` | `AnimatorSet` |
+| Transitions | `Transition` | `Fade`, `Slide` | `TransitionSet` |
+| Preferences | `Preference` | `SwitchPreference` | `PreferenceGroup`, `PreferenceScreen` |
+
+**The test for any row:** the Composite column must **extend the Component column**
+*and* **contain a list of it**. If a container doesn't share the same base type as its
+children (like `Menu` vs `MenuItem`), it's a hierarchy but **not** a true Composite.
+
 ### 📱 In Android / libraries
 1. ✅ **`View` (leaf) and `ViewGroup` (composite)** — the Android UI tree.
    `ViewGroup` *is a* `View` and *contains* `View`s. The textbook Composite.
@@ -676,6 +724,22 @@ val stream = GZIPInputStream(BufferedInputStream(FileInputStream("data.gz")))
 **Read one byte and it travels right‑to‑left:** file → buffered in chunks →
 decompressed → handed to you. Each layer does exactly one job, and *you* pick the
 layers — that's Decorator.
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Component** (shared interface) | **Concrete** (the core) | **Decorator** (wraps + adds) | What it adds |
+|---|---|---|---|---|
+| `ContextWrapper` | `Context` | `ContextImpl` | `ContextWrapper` → `ContextThemeWrapper` | theming, then lifecycle |
+| Buffered I/O | `InputStream` | `FileInputStream` | `BufferedInputStream` | in‑memory buffering |
+| Compression | `InputStream` | any stream | `GZIPInputStream` | decompression |
+| Encryption | `InputStream` | any stream | `CipherInputStream` | decryption |
+| Okio | `Source` / `Sink` | any source | `ForwardingSource` | logging, counting, throttling |
+| Media3 | `Player` | `ExoPlayer` | `ForwardingPlayer` | analytics, custom controls |
+
+**The test for any row:** the Decorator column must implement the **same interface**
+as the thing it wraps (so it's droppable anywhere the original was) **and add
+behaviour**. If it changes the interface it's an *Adapter*; if it only gates access
+it's a *Proxy*.
 
 ### ✅ When to use
 - You want to add features to *individual objects* at runtime, not to a whole class.
@@ -876,6 +940,22 @@ Same idea, smaller scale: **one clean call in front of messy conditional logic.*
 | Decouples client from subsystem | Can hide useful lower-level control |
 | Easy entry point for newcomers | Extra layer to maintain |
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Facade** (the one door) | **Subsystem it hides** | What you'd write without it |
+|---|---|---|---|
+| Glide / Coil | `Glide.with().load().into()` | HTTP fetch, memory + disk cache, decode, resize, lifecycle | ~100 lines and a leak |
+| Retrofit | your `interface UserApi` | OkHttp, serialization, request building, error mapping | manual `HttpURLConnection` + JSON parsing |
+| Room | your `@Dao` | SQLite, cursors, statement compilation, object mapping | `rawQuery` + `while (cursor.moveToNext())` |
+| `ContextCompat` | `getColor()`, `getDrawable()` | per‑API‑level branching | `if (SDK_INT >= …) … else …` everywhere |
+| `WorkManager` | `enqueue(request)` | `JobScheduler` / `AlarmManager`, persistence, retries | 3 backends + a boot receiver |
+| `MediaPlayer` | `setDataSource().prepare().start()` | codecs, buffering, audio focus/routing | a media stack |
+| `DownloadManager` | `enqueue(request)` | connection, resume, retries, storage, notification | a download service |
+
+**The test for any row:** the Facade offers a **new, simpler API** that didn't exist
+before, and the subsystem **doesn't know the facade exists**. (If it *converts* an
+existing interface instead of inventing one, it's an Adapter.)
+
 ### 📱 In Android / libraries — *facades are everywhere*
 1. ✅ **Retrofit** — hides OkHttp, serialization, and request/response plumbing behind
    a clean interface. *(It exposes **both** sync `execute()` and async `enqueue()`/
@@ -954,6 +1034,21 @@ the flyweight; anything *unique* is passed as an argument. 10,000 letters on scr
 
 **One sentence:** *don't store the same heavy data a thousand times — store it once
 and pass in only what differs.*
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Intrinsic** (shared, stored once) | **Extrinsic** (passed in / per‑instance) | Who does the sharing |
+|---|---|---|---|
+| `Integer.valueOf(5)` | the boxed value −128..127 | which variable points at it | a static cache array |
+| `String.intern()` | the character data | where it's referenced | the JVM string pool |
+| `Drawable.ConstantState` | bitmap, padding, tint metadata | current bounds, alpha, state | `ConstantState` shared by all instances |
+| `Typeface` cache | the parsed font | the text being drawn | an internal font cache |
+| Resource cache | decoded drawables/strings | which View shows them | `Resources` |
+
+**The test for any row:** find the **immutable data stored once** and the **unique
+data passed in per use**. If instead the object is *borrowed, mutated, and returned*,
+you're looking at an **Object Pool** — the single most common mislabelling of this
+pattern.
 
 ### Kotlin example
 
@@ -1188,6 +1283,21 @@ looks like a normal local method call — that's the proxy doing its job.
 
 > 🔑 **Remember the direction:** client holds the **Proxy**; the service implements
 > the **Stub**. Many tutorials state this backwards.
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Subject** (shared interface) | **Real subject** | **Proxy** (the stand‑in) | Proxy type & what it controls |
+|---|---|---|---|---|
+| Retrofit | your `interface UserApi` | an HTTP call | runtime `Proxy` from `Proxy.newProxyInstance` | **remote** — turns a call into a request |
+| AIDL / Binder | `IMyService` | `MyServiceImpl` (other process) | generated `Stub.Proxy` (client side) | **remote** — marshals across processes |
+| `ContentResolver` | CRUD over a `Uri` | another app's `ContentProvider` | `ContentResolver` / `ContentProviderClient` | **remote + protection** — permissions |
+| `by lazy { }` | the property's type | the expensive object | the generated `Lazy` delegate | **virtual** — delays creation |
+| Dagger `Lazy<T>` | `T` | the graph‑built instance | `Lazy` wrapper | **virtual** — defers until `get()` |
+| `ViewStub` | (a placeholder `View`) | the heavy inflated layout | `ViewStub` itself | **virtual‑ish** — defers inflation |
+
+**The test for any row:** the proxy exposes the **same interface** as the real thing —
+so the caller can't tell them apart — and its job is to **control access** (delay it,
+send it elsewhere, check permission), *not* to add features (that's Decorator).
 
 ### ✅ When to use
 - **Lazy‑load** a heavy resource (image, connection) only when needed.
