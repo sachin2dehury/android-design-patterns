@@ -257,6 +257,20 @@ classDiagram
     Navigator o--> RouteStrategy : delegates to
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Navigator** | The context — it has a job to do but not the *how*. |
+| **RouteStrategy** | The contract: *"whoever you are, you can build a route."* |
+| **Driving / Walking / Transit** | Interchangeable algorithms. |
+| `o-->` | Navigator **holds** one strategy and can swap it at any time. |
+
+**Notice `Navigator` has no `if`/`when`.** It just calls `strategy.build()`. Adding a
+cycling route means adding **one class** and changing nothing else.
+
+**One sentence:** *the object keeps a plug‑in algorithm and delegates to it, so
+behaviour can change at runtime without touching the object.*
+
 ### Kotlin example
 
 ```kotlin
@@ -414,6 +428,21 @@ classDiagram
     PlayerState <|.. StoppedState
     MediaPlayer o--> PlayerState : current state
 ```
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **MediaPlayer** | The object whose behaviour changes. It holds **one** current state. |
+| **PlayerState** | The contract every state implements. |
+| **Playing / Paused / Stopped** | The states — each knows what `clickPlay()` means *for it*, **and what comes next**. |
+
+**The difference from Strategy** (identical diagram, different intent): with Strategy
+*you* pick the algorithm and it stays put. With State, **the states switch
+themselves** — `Playing.onPlay()` returns `Paused`. The object rewires its own
+behaviour as it runs.
+
+**One sentence:** *the same button does different things depending on which state
+object is currently plugged in — and that state decides which state comes next.*
 
 ### Kotlin example (sealed classes are perfect for this)
 
@@ -587,6 +616,22 @@ classDiagram
     LightOnCommand --> Receiver : acts on
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Command** | The contract: *"I am a stored action you can run later."* |
+| **LightOnCommand** | One specific action, packaged as an object. |
+| **Invoker** | Whoever triggers it (a button, a queue, a scheduler). |
+| **Receiver** | The object that does the real work. |
+| `-history` | The list that makes **undo** possible. |
+
+**The key move:** the Invoker holds `Command` objects, **not** references to the
+Receiver. It can store them, delay them, log them, or undo them — none of which you
+can do with a plain method call.
+
+**One sentence:** *turn "do this" into an object, and suddenly you can queue it,
+schedule it, retry it, and undo it.*
+
 ### Kotlin example (with undo)
 
 ```kotlin
@@ -731,6 +776,19 @@ classDiagram
     Handler <|-- CacheHandler
     Handler --> Handler : next
 ```
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Handler** | The base link. Each one holds the **`next`** link. |
+| `Handler --> Handler` | The self‑arrow that builds the chain — this is the pattern. |
+| **Auth / Logging / Cache** | Individual links, each with one job. |
+
+**Each handler makes one decision:** *handle it, or pass it to `next`* — and it may do
+both, or **stop the chain entirely** by not calling `next`.
+
+**One sentence:** *a request walks down a line of handlers until one deals with it —
+and you can reorder, insert, or remove links without touching the others.*
 
 ### Kotlin example
 
@@ -896,6 +954,21 @@ classDiagram
 `parseFile()` is the **template method** (final skeleton); the `*` steps are the
 hooks subclasses override.
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **DataParser** | The base class owning the **fixed recipe**. |
+| `parseFile()` | The **template method** — the sequence, which nobody may change. |
+| `openFile()* / extractData()*` | The blanks (abstract), filled by subclasses. |
+| **CsvParser / JsonParser** | Same recipe, different ingredients. |
+
+**Inversion of control in one picture:** the base class calls **your** methods, not
+the other way round. You never call `parseFile()`'s steps yourself — you supply them
+and the parent decides when each runs.
+
+**One sentence:** *the parent fixes the order of steps; the child fills in what each
+step does.*
+
 ### Kotlin example
 
 ```kotlin
@@ -1046,6 +1119,21 @@ classDiagram
     Iterable ..> Iterator : creates
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Iterable** | *"I can give you a walker."* (the collection) |
+| **Iterator** | The walker itself — remembers where it is. |
+| `hasNext()` | *"Is there more?"* |
+| `next()` | *"Give me the next one and step forward."* |
+
+**Why two types instead of one:** the collection doesn't track your position — the
+**iterator** does. That's why two `for` loops can walk the same list at once without
+interfering, and why the collection's internal storage stays hidden.
+
+**One sentence:** *ask the collection for a walker, then just ask the walker for the
+next item until it says there are none.*
+
 ### Kotlin example
 
 ```kotlin
@@ -1128,6 +1216,36 @@ classDiagram
     TextBox --> Mediator
     Checkbox --> Mediator
 ```
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Mediator** | The control tower — the only thing that knows the interaction rules. |
+| **Button / TextBox / Checkbox** | Components that know **only** the mediator. |
+
+**Look at the arrows:** every component points at the **mediator**, and **none point
+at each other**. That's the payoff — 5 components need 5 arrows instead of 20.
+
+```mermaid
+flowchart LR
+    subgraph Without["❌ Without a mediator"]
+        A1[A] <--> B1[B]
+        A1 <--> C1[C]
+        B1 <--> C1
+        A1 <--> D1[D]
+        B1 <--> D1
+        C1 <--> D1
+    end
+    subgraph With["✅ With a mediator"]
+        A2[A] --> M[Mediator]
+        B2[B] --> M
+        C2[C] --> M
+        D2[D] --> M
+    end
+```
+
+**One sentence:** *components stop talking to each other and talk to one hub instead,
+turning a tangled web into a simple star.*
 
 ### Kotlin example
 
@@ -1220,6 +1338,20 @@ classDiagram
     Editor ..> Memento : creates
     Caretaker o--> Memento : stores
 ```
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Editor** (originator) | The object with state worth saving. |
+| **Memento** | The frozen snapshot — a plain, immutable data holder. |
+| **Caretaker** | Whoever *keeps* the snapshots (an undo stack, or Android itself). |
+
+**The rule that makes it "clean":** the **Caretaker stores the memento but never
+reads inside it.** Only the Editor knows what the fields mean. That's how you get
+save/restore **without leaking the object's internals**.
+
+**One sentence:** *the object hands out a sealed snapshot of itself, someone else
+holds onto it, and later hands it back to be restored.*
 
 ### Kotlin example
 
@@ -1354,6 +1486,22 @@ classDiagram
     Square ..> Visitor : accept calls visitSquare
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Shape** | The data types (stable — you rarely add new ones). |
+| **Visitor** | An **operation** bundled as an object (area, export, validate). |
+| `accept(v)` | The handshake: *"here I am — call the method for my type."* |
+
+**The double dispatch, step by step:**
+1. You call `shape.accept(areaVisitor)` — but you don't know if it's a circle.
+2. `Circle.accept()` runs and calls `v.visit(this)` — **now the type is known**.
+3. Kotlin picks the `visit(Circle)` overload. Two hops, no `if`/`is` checks.
+
+**One sentence:** *add a new operation by writing one new Visitor class, without
+editing any of the data classes.* The trade‑off: adding a new **type** means editing
+**every** visitor — which is exactly why Kotlin's `sealed` + `when` usually wins.
+
 ### Kotlin example
 
 ```kotlin
@@ -1454,6 +1602,30 @@ classDiagram
     SubtractExpr o--> Expression : left, right
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Expression** | Anything that can be evaluated to a value. |
+| **NumberExpr** | A leaf — just a number. |
+| **AddExpr / SubtractExpr** | Nodes that **hold two more Expressions**. |
+
+**Look at the `o-->` arrows:** an `AddExpr` contains `Expression`s, which may
+themselves be `AddExpr`s. That's a **tree** — so this is Composite applied to grammar
+rules.
+
+`(2 + 3) * 4` becomes:
+```
+      Mul
+     /   \
+   Add    Num(4)
+  /   \
+Num(2) Num(3)
+```
+Calling `eval()` on the root recurses down and the answer bubbles up.
+
+**One sentence:** *each grammar rule becomes a class that knows how to evaluate
+itself, and nesting them forms the sentence.*
+
 ### Kotlin example
 
 ```kotlin
@@ -1535,6 +1707,21 @@ classDiagram
 
 `NoOpAnalytics` implements the same interface but its methods are **intentionally
 empty** — so the client can call it unconditionally.
+
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Analytics** | The contract both the real and the do‑nothing version implement. |
+| **FirebaseAnalytics** | The real implementation. |
+| **NoOpAnalytics** | Same interface, empty bodies — a **safe placeholder**. |
+| **Client** | Calls `track()` and **never checks for null**. |
+
+**The point:** the client's code has **no `if` and no `?.`** — because there's always
+*an* object there. "Nothing happens" becomes a legitimate behaviour rather than a
+special case sprinkled through your codebase.
+
+**One sentence:** *replace `null` with a real object that safely does nothing, and
+every null check disappears.*
 
 ### Kotlin example
 
