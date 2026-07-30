@@ -208,18 +208,43 @@ patterns freely. To stay honest, examples are tagged:
 
 > This guide is **Kotlin‑first**, with Java notes where the language mechanics
 > differ meaningfully (e.g. Singleton thread‑safety, `Cloneable`, dynamic proxies).
+> For full Java implementations of the 10 patterns that differ most, see
+> **[09 · Java Reference](09-java-reference.md)**.
 
 ---
 
 ## 7. Suggested learning path
 
-If you're new to patterns, don't read cover‑to‑cover. Follow this order:
+If you're new to this, don't read cover‑to‑cover. Follow this order:
 
-1. **Builder, Singleton, Factory** (Creational) — you use these constantly.
-2. **Observer, Strategy, Adapter** — the backbone of Android UI.
-3. **MVVM + Repository** (Architectural) — how modern apps are structured.
-4. **Dependency Injection** — glue that makes the above testable.
-5. Everything else, on demand, when you hit the problem it solves.
+1. **[OOP concepts](01-oop-concepts.md)** — encapsulation, abstraction, inheritance,
+   polymorphism. Every pattern is built from these.
+2. **[SOLID](02-solid-principles.md)** — the five rules that explain *why* patterns
+   exist.
+3. **Builder, Singleton, Factory** ([Creational](03-creational-patterns.md)) — you
+   use these constantly.
+4. **Observer, Strategy, Adapter** — the backbone of Android UI
+   ([Behavioral](05-behavioral-patterns.md), [Structural](04-structural-patterns.md)).
+5. **MVVM + Repository** ([Architectural](06-architectural-patterns.md)) — how modern
+   apps are structured.
+6. **[Dependency Injection](03-creational-patterns.md#dependency-injection)** — the
+   glue that makes the above testable.
+7. **[Kotlin Idioms](07-kotlin-idioms.md)** — the shortcuts that replace half of them.
+8. Everything else, on demand, when you hit the problem it solves.
+
+### The full map
+
+| # | Chapter | Use it for |
+|---|---------|-----------|
+| 01 | [OOP Concepts](01-oop-concepts.md) | The four pillars + composition, coupling/cohesion |
+| 02 | [SOLID Principles](02-solid-principles.md) | Five design rules with Android examples |
+| 03 | [Creational](03-creational-patterns.md) | How objects are created |
+| 04 | [Structural](04-structural-patterns.md) | How objects are composed |
+| 05 | [Behavioral](05-behavioral-patterns.md) | How objects communicate |
+| 06 | [Architectural](06-architectural-patterns.md) | MVVM, MVI, Repository, Clean Architecture |
+| 07 | [Kotlin Idioms](07-kotlin-idioms.md) | Language features that replace patterns |
+| 08 | [Cheatsheet](08-cheatsheet.md) | Quick lookup & decision guide |
+| 09 | [Java Reference](09-java-reference.md) | The same patterns in Java |
 
 ➡️ Continue to **[01 · OOP Concepts](01-oop-concepts.md)**.
 
