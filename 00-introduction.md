@@ -57,7 +57,7 @@ For Android we add a fourth, hugely important family: **architectural patterns**
 | **Creational** | *How objects are created* | "Creating this object is messy / rigid." | Singleton, Simple/Static Factory, Factory Method, Abstract Factory, Builder, Prototype, Object Pool, Dependency Injection |
 | **Structural** | *How objects are composed / connected* | "These classes don't fit together well." | Adapter, Bridge, Composite, Decorator, Facade, Flyweight, Proxy |
 | **Behavioral** | *How objects communicate & share responsibility* | "Who talks to whom, and when?" | Chain of Responsibility, Command, Iterator, Mediator, Memento, Observer, State, Strategy, Template Method, Visitor, Interpreter, Null Object |
-| **Architectural** | *How the whole app / screen is organised* | "Where does UI, logic, and data live?" | MVC, MVP, MVVM, MVI, Clean Architecture, Repository, Use Case |
+| **Architectural** | *How the whole app / screen is organised* | "Where does UI, logic, and data live?" | MVC, MVP, MVVM, MVI, Clean Architecture, Repository, Use Case, Mapper |
 
 There is also a **Kotlin idioms** chapter — modern language features (`by`
 delegation, sealed classes, higher‑order functions, scope functions) that *replace*
@@ -101,8 +101,8 @@ classDiagram
 
 | Arrow | Name | Read it as | Android example |
 |-------|------|-----------|-----------------|
-| `--|>` (solid, hollow triangle) | Inheritance | "is a" | `AppCompatActivity --|> FragmentActivity` |
-| `..|>` (dashed, hollow triangle) | Realization | "implements" | `DefaultUserRepository ..|> UserRepository` |
+| `--\|>` (solid, hollow triangle) | Inheritance | "is a" | `AppCompatActivity --\|> FragmentActivity` |
+| `..\|>` (dashed, hollow triangle) | Realization | "implements" | `DefaultUserRepository ..\|> UserRepository` |
 | `-->` (solid arrow) | Association | "has a" (holds a reference) | `Presenter --> View` |
 | `o--` (hollow diamond) | Aggregation | "holds, but doesn't own" | `Playlist o-- Song` |
 | `*--` (filled diamond) | Composition | "owns; dies together" | `Activity *-- Window` |
@@ -192,19 +192,25 @@ them easily:
    abstract.*
 5. **How it works** — the moving parts.
 6. **Kotlin example** (Java notes where the language mechanics matter).
-7. **🔍 How Android really does it** — a concrete SDK implementation with its own
+7. **🧩 How each Android example maps onto the pattern** — a table that takes *every*
+   Android API listed further down and fills in the pattern's roles for it (who is the
+   Adapter, who is the Product, who is the Observer…), ending with a one‑line test you
+   can apply to any row yourself. *Read this if you're wondering "why is that an
+   example of this pattern?"*
+8. **🔍 How Android really does it** — a concrete SDK implementation with its own
    diagram and a step‑by‑step runtime flow (e.g. how `RecyclerView` actually recycles
    views, how Retrofit's proxy turns an interface call into HTTP).
-8. **✅ When to use.**
-9. **🚫 When to avoid.**
-10. **👍 Pros / 👎 Cons.**
-11. **📱 In Android / libraries** — real usages (see the honesty tags below).
-12. **Kotlin shortcut** — the idiomatic modern way, if any.
-13. **📚 Learn more** — an authoritative link to go deeper.
+9. **✅ When to use.**
+10. **🚫 When to avoid.**
+11. **👍 Pros / 👎 Cons.**
+12. **📱 In Android / libraries** — real usages (see the honesty tags below).
+13. **Kotlin shortcut** — the idiomatic modern way, if any.
+14. **📚 Learn more** — an authoritative link to go deeper.
 
 > 💡 **If a UML diagram looks intimidating, skip straight to
-> "🤔 The diagram in plain English" and "🔍 How Android really does it".** They
-> explain the same thing with names you already know.
+> "🤔 The diagram in plain English", "🧩 How each Android example maps onto the
+> pattern", and "🔍 How Android really does it".** They explain the same thing with
+> names you already know.
 
 ### 🏷️ How to read the "In Android / libraries" lists (important!)
 

@@ -194,25 +194,36 @@ no emulator required. That testability was MVP's whole selling point.
 interface UserView {
     fun showLoading()
     fun showUsers(users: List<User>)
+    fun showError(e: Throwable)
 }
 
 class UserPresenter(
     private val view: UserView,
     private val repo: UserRepository,
+    private val scope: CoroutineScope,   // e.g. viewLifecycleOwner.lifecycleScope
 ) {
     fun loadUsers() {
         view.showLoading()
-        val users = repo.getUsers()
-        view.showUsers(users)          // 100% testable with a fake UserView
+        scope.launch {                   // ← MVP has no viewModelScope; you supply one
+            runCatching { repo.getUsers() }
+                .onSuccess { view.showUsers(it) }
+                .onFailure { view.showError(it) }
+        }
     }
 }
 
 class UserActivity : AppCompatActivity(), UserView {
-    private val presenter by lazy { UserPresenter(this, UserRepository()) }
+    private val presenter by lazy { UserPresenter(this, UserRepository(), lifecycleScope) }
     override fun showLoading() { /* progressBar.isVisible = true */ }
     override fun showUsers(users: List<User>) { /* adapter.submit(users) */ }
+    override fun showError(e: Throwable) { /* show a snackbar */ }
 }
 ```
+
+> ⚠️ **Don't call `repo.getUsers()` directly on the main thread.** A blocking network
+> call there throws `NetworkOnMainThreadException`, and a blocking DB call freezes the
+> UI. Note that the Presenter must be **handed** a `CoroutineScope` — it has no
+> `viewModelScope`. That extra wiring is one of the reasons MVVM won.
 
 ### 🧩 How each Android piece maps onto the pattern
 
@@ -267,7 +278,10 @@ fact that a Jetpack `ViewModel` survives rotation for free, and MVP's extra
 4. ≈ **Google's old `todo-mvp` architecture sample** — the reference MVP app that
    popularised the pattern (2015–2019 era).
 5. ≈ **`Presenter.attachView()` / `detachView()`** in `onStart`/`onStop` — the manual
-   lifecycle handling MVP requires (and a common leak source).
+   lifecycle handling MVP requires (and a common leak source). For a **Fragment** you
+   must *also* release the view in `onDestroyView()`, which fires before `onDestroy()`
+   and can happen without `onStop()` during back‑stack transactions — detaching only
+   in `onStop()` is exactly how the leak happens.
 6. ↔ **Modern equivalent** — Jetpack **`ViewModel`** removes the View interface and
    the manual attach/detach entirely. Prefer MVVM for new code.
 
@@ -552,11 +566,12 @@ classDiagram
     CounterIntent <|.. Decrement
     View ..> CounterIntent : sends
     CounterViewModel --> CounterState : reduces to new
-    CounterViewModel --> View : emits state
+    View ..> CounterState : collects
 ```
 
 Note the **single** `onIntent()` entry point and the **single** `state` output —
-that's the whole pattern.
+that's the whole pattern. As in MVVM, there is **no `ViewModel --> View` arrow**: the
+ViewModel publishes state and the View subscribes to it.
 
 ### How it works (the unidirectional loop)
 
@@ -685,10 +700,18 @@ flowchart LR
 ```kotlin
 class SearchViewModel : ViewModel() {
     val state: StateFlow<SearchState> = …            // replayable screen state
-    private val _effects = Channel<Effect>()
+    private val _effects = Channel<Effect>(Channel.BUFFERED)
     val effects = _effects.receiveAsFlow()            // one-shot: navigate, toast
 }
 ```
+
+> ⚠️ **Know the official position before you reach for a `Channel`.** Google's
+> [UI events guide](https://developer.android.com/topic/architecture/ui-layer/events)
+> recommends that ViewModel‑originated events **result in a state update** — e.g. a
+> `userMessage: String?` field you clear once shown, or a boolean the UI consumes in a
+> `LaunchedEffect`. A `Channel` is the widely used community alternative; buffer it,
+> and remember an unbuffered one can suspend or drop if nothing is collecting.
+> `SingleLiveEvent` is the older workaround and is no longer recommended.
 
 ### MVVM vs MVI (the key differences)
 | | **MVVM** | **MVI** |
@@ -1225,18 +1248,28 @@ Room, because it doesn't depend on it.
 flowchart TD
     APP[":app<br/>composition root"] --> FA[":feature:users"]
     APP --> FB[":feature:orders"]
-    APP --> DATA[":core:data<br/>(wired here only)"]
     FA --> D[":core:domain<br/>pure Kotlin library"]
     FB --> D
+    FA --> DATA[":core:data"]
+    FB --> DATA
     DATA --> D
     DATA --> NET[":core:network"]
     DATA --> DBM[":core:database"]
 ```
 
-> 🔑 **Note where `:core:data` sits.** Feature modules depend on **domain only** — so
-> a feature literally *cannot* import a Room entity or a Retrofit DTO. Only `:app`,
-> the **composition root**, depends on `:core:data`, and its job is simply to bind the
-> implementations to the domain interfaces (via Hilt) at startup.
+> 🔑 **Two legitimate placements for `:core:data` — know both.**
+>
+> | | **Google's documented default** | **Strict Clean Architecture** |
+> |---|---|---|
+> | Who depends on `:core:data`? | feature modules **and** `:app` | **only** `:app`, the composition root |
+> | What a feature imports | the repository **interface** from `:core:data` | only `:core:domain` |
+> | Trade‑off | fewer modules, less DI ceremony | a feature *literally cannot* import a Room entity or Retrofit DTO |
+>
+> The Android modularization guide states plainly that **"Feature modules depend on
+> data modules"**, and *Now in Android* follows it — its feature modules declare
+> `implementation(projects.core.data)`. The stricter variant is a deliberate extra
+> step some large teams take. **Either is fine; what is never fine is the domain
+> layer depending on data.** The diagram above shows the documented default.
 
 ```kotlin
 // core/domain/build.gradle.kts — note what's MISSING

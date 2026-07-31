@@ -77,6 +77,18 @@ println(bob.age)        // 25 — bob is unaffected
 - `RecyclerView.ViewHolder` is a class; each row on screen holds an instance.
 - `Intent`, `Bundle`, `Paint` — you `new` up objects from SDK classes constantly.
 
+### 🧩 How each Android example maps onto class vs object
+
+| Android **class** (the blueprint) | The **object** (what exists at runtime) | How many exist |
+|---|---|---|
+| your `MainActivity` | the screen currently on display | at most one live instance per activity record — and a configuration change normally **destroys and recreates** it (unless you handle that change via `android:configChanges`) |
+| `RecyclerView.ViewHolder` subclass | one holder per visible row (plus a few cached) | roughly *visible rows*, **not** one per data item |
+| `Intent` | each `Intent(this, Detail::class.java)` you build | as many as you create |
+| `Paint` | one `Paint` you allocate as a field | reuse **one**; allocating inside `onDraw()` adds GC pressure and frame time — Android Lint's `DrawAllocation` check flags it |
+
+**The test for any row:** the class is what you can `import`; the object is what has an
+address in memory and its own state.
+
 ---
 
 ## 1. Encapsulation
@@ -197,6 +209,45 @@ class Temperature {
 10. ⚠️ **Anti‑example:** a `public var` in a ViewModel that any Fragment can write —
     a real bug source (two screens fighting over state).
 
+### 🧩 How each Android example maps onto encapsulation
+
+Read this if you're wondering *"what exactly is being encapsulated here?"* Every row
+names the **hidden state**, the **one legal entrance**, and the **rule that entrance
+enforces**.
+
+| Android API | 🔒 What's hidden | 🚪 The main way in | What that entrance enforces |
+|---|---|---|---|
+| `ViewModel` + `StateFlow` | `private val _uiState: MutableStateFlow` | `uiState: StateFlow` (read‑only) | exactly **one writer** — the ViewModel |
+| `LiveData` / `MutableLiveData` | `setValue()` / `postValue()` | `observe()` on the `LiveData` supertype | observers read, never publish |
+| `View.setVisibility()` | the visibility bits inside `mViewFlags` | `setVisibility()` / `getVisibility()` | the setter invalidates the view (or its parent) as needed, and additionally calls `requestLayout()` when crossing **to or from `GONE`**, since that changes the space taken |
+| `SharedPreferences` | the in‑memory map **and** the backing XML file | `getString()` / `edit()…apply()` | writes go through an `Editor` and land atomically |
+| Room `@Entity` + DAO ≈ | SQL strings, `Cursor` iteration, threading | annotated DAO methods | queries are verified at **compile time** *(soft wall — raw SQL is still reachable)* |
+| `Context.getSystemService()` | the system‑service registry and its Binder handles | one `getSystemService(name)` call | you never construct service objects yourself *(caching one is allowed, just rarely useful and lifecycle‑sensitive)* |
+| `ListAdapter` / `AsyncListDiffer` | the current list **and** the background diff | `submitList(newList)` | a non‑trivial diff runs on a background executor and is applied on the main one; superseded in‑flight diffs are discarded *(trivial cases — first insert, clearing to null — are applied synchronously)* |
+| `Bundle` / `Intent` extras | an `ArrayMap<String, Object>`, and the parcel it was built from | `putExtra()` / `getStringExtra()` | a Bundle read from a parcel unparcels on first access; one you built in memory has no parcel bytes at all |
+| Kotlin `private set` | the **setter** only | the public getter | outside code can read, never write |
+| ⚠️ `public var` in a ViewModel | *nothing* | *no gate at all* | any Fragment can overwrite state — the exact bug encapsulation prevents |
+
+**The test for any row:** can you point at **state you cannot reach directly** *and*
+**a named member you're expected to go through**? Then it's encapsulation. No gate =
+a public field wearing a class.
+
+### 🔍 The capsule, drawn
+
+```mermaid
+flowchart LR
+    subgraph VM["UserViewModel — the capsule"]
+        P["🔒 _uiState : MutableStateFlow<br/>private — the only writer"]
+        G["🚪 uiState : StateFlow<br/>public, read-only"]
+        P -->|asStateFlow| G
+    end
+    UI["UserScreen (Compose / Fragment)"] -->|collects| G
+    UI -.->|"❌ won't compile"| P
+```
+
+The arrow that *doesn't exist* is the point: the UI has **no path** to `_uiState`, so
+"who changed my state?" always has exactly one answer.
+
 ### 📚 Learn more
 - Kotlin visibility modifiers: <https://kotlinlang.org/docs/visibility-modifiers.html>
 - Kotlin properties & backing fields: <https://kotlinlang.org/docs/properties.html>
@@ -286,6 +337,24 @@ abstraction paying off.
 8. ✅ **`Animator`** (abstract) → `ValueAnimator`, `ObjectAnimator`, `AnimatorSet`.
 9. ✅ **`InputStream`/`OutputStream`** — abstract I/O over files, network, memory.
 10. ✅ **`WorkManager`** — abstracts `JobScheduler` vs `AlarmManager` per API level.
+
+### 🧩 How each Android example maps onto abstraction
+
+| Android API | The **abstraction** (what you call) | The **implementations** (how) | Complexity it hides |
+|---|---|---|---|
+| `interface UserRepository` | `getUser(id)`, `refresh()` | `DefaultUserRepository`, `FakeUserRepository` | cache policy, network, database |
+| `Drawable` (abstract class) | `draw(canvas)`, `setBounds()` | `BitmapDrawable`, `VectorDrawable`, `ColorDrawable`, `LayerDrawable` | whether pixels come from a bitmap, replayed path commands, or a solid fill |
+| `RecyclerView.LayoutManager` | `onLayoutChildren()`, `scrollVerticallyBy()` | `LinearLayoutManager`, `GridLayoutManager`, `StaggeredGridLayoutManager` | all measuring and positioning maths |
+| Retrofit service interface | `@GET suspend fun users(): List<User>` | a **dynamic proxy** Retrofit builds at runtime | HTTP, serialisation, and adapting the call to `suspend`/RxJava *(mapping errors to **domain** types is still your code)* |
+| Room DAO ≈ | `@Query suspend fun findById(id)` | the generated `UserDao_Impl` | SQL binding and `Cursor` iteration *(`SQLiteOpenHelper` hides far less — you still write the SQL yourself)* |
+| `Context` | `getString()`, `startActivity()`, `getSystemService()` | the real implementation is the hidden `ContextImpl`; `Service` and `Application` extend `ContextWrapper` and **delegate** to it, while `Activity` extends `ContextThemeWrapper` (itself a `ContextWrapper`) so it can add a theme | process and app plumbing |
+| `View.OnClickListener` | `onClick(view)` | your lambda, class, or Activity | the framework never learns your concrete type |
+| `Animator` (abstract) | `start()`, `cancel()`, `setDuration()` | `ValueAnimator`, `ObjectAnimator`, `AnimatorSet` | the frame loop and interpolation *(the base class holds listener/pause state and declares the duration API; subclasses store the actual duration and interpolator)* |
+| `InputStream` / `OutputStream` | `read()` / `write()` | file, byte‑array, socket and asset streams | where the bytes physically live |
+| `WorkManager` | `WorkRequest` + `Worker` | an in‑process `GreedyScheduler` for immediate work, plus a persistent `SystemJobScheduler` backed by `JobScheduler` | which scheduler runs your job *(WorkManager 2.11+ requires `minSdk 23` and always uses the `JobScheduler` path; 2.10.x still had an `AlarmManager`‑backed `SystemAlarmScheduler` for API 21–22)* |
+
+**The test for any row:** callers name only the **what** (a type they usually can't
+instantiate), and the **how** can be swapped without editing them.
 
 ### 📚 Learn more
 - Kotlin interfaces: <https://kotlinlang.org/docs/interfaces.html>
@@ -402,6 +471,24 @@ override fun onCreate(savedInstanceState: Bundle?) {
     composition** (functions calling functions) — a deliberate move away from deep
     class trees.
 
+### 🧩 How each Android example maps onto inheritance
+
+| Android code | **Base class** | What you inherit for free | What you actually override |
+|---|---|---|---|
+| `class MainActivity : AppCompatActivity()` | `AppCompatActivity` | lifecycle, window, theming, `setContentView`, Activity Result APIs | `onCreate()` |
+| the AppCompat chain | `AppCompatActivity` → `FragmentActivity` → `androidx.activity.ComponentActivity` → `androidx.core.app.ComponentActivity` → `android.app.Activity` | each layer adds one concern: compat theming, then a fragment host, then ViewModel/result/back plumbing, then core lifecycle | you subclass only the **most‑derived** one |
+| `class CircleView : View(context)` | `View` | the measure → layout → draw pipeline, touch dispatch, attribute parsing | `onDraw()`, `onMeasure()` |
+| `class MyApp : Application()` | `Application` | the process‑wide `Context` and lifecycle‑callback registry | `onCreate()` |
+| `class UserVH : RecyclerView.ViewHolder(v)` | `ViewHolder` | `itemView` plus the position bookkeeping the recycler relies on | you *add* view references and your own `bind()` |
+| `class MyVM : ViewModel()` | `ViewModel` | `viewModelScope`, plus the clearing hook | `onCleared()` — *note it survives configuration changes only when you obtain it through `ViewModelProvider` / `by viewModels()`, which retains it in a `ViewModelStoreOwner`. Constructing one with `MyVM()` gets you none of that.* |
+| `class SyncWorker : CoroutineWorker(...)` | `CoroutineWorker` | input params, coroutine context, result plumbing | `doWork()` |
+| `AppCompatTextView → TextView → View` | `TextView` | text layout, spans, input handling | AppCompat layers on backported tinting/theming |
+| `ViewGroup : View` | `View` | everything a view can do | `onLayout()` (abstract) plus child management |
+| `RuntimeException : Exception : Throwable` | `Throwable` | message, cause, stack trace | usually nothing — you extend it purely to name a failure |
+
+**The test for any row:** say *"a `MainActivity` **is a** `AppCompatActivity`"* out loud.
+If "is‑a" sounds wrong, you wanted composition instead.
+
 ### 📚 Learn more
 - Kotlin inheritance: <https://kotlinlang.org/docs/inheritance.html>
 
@@ -486,6 +573,39 @@ if (pet is Dog) pet.fetch()      // smart cast — Kotlin narrows the type for y
 10. ✅ **`Context`** — `startActivity()` behaves differently from an `Activity` vs an
     `Application` context (a real‑world polymorphism gotcha: the latter needs
     `FLAG_ACTIVITY_NEW_TASK`).
+
+### 🧩 How each Android example maps onto polymorphism
+
+| Android API | The **one call site** | The **many real types** behind it | What varies at runtime |
+|---|---|---|---|
+| `View.onDraw(canvas)` | `View.draw()` during the draw pass | `TextView`, `ImageView`, your `CircleView` | what gets painted |
+| `Drawable.draw(canvas)` | a `View` drawing its background | `BitmapDrawable`, `VectorDrawable`, `ColorDrawable` | bitmap blit vs path replay vs flat fill |
+| `LayoutManager.onLayoutChildren()` | `RecyclerView` during layout | `Linear`, `Grid`, `StaggeredGrid` | where children land |
+| `Interpolator.getInterpolation(t)` | the animation loop, once per frame | linear, bounce, overshoot | the easing curve |
+| `Fragment.onCreateView()` | `FragmentManager` during a transaction | every fragment you wrote | which UI is inflated |
+| `Comparator.compare(a, b)` | `sortedWith()` / `Collections.sort()` | any comparator or lambda | the ordering rule |
+| `OnClickListener.onClick(v)` | `View.performClick()` | every listener you registered | the reaction |
+| multiple RecyclerView view types ≈ | `onCreateViewHolder(parent, viewType)` | different `ViewHolder` subclasses | *only truly polymorphic if each holder has its own `bind()` — branching on `viewType` and casting is not* |
+| `Log.d(tag, msg)` vs `Log.d(tag, msg, tr)` | your call site | — | nothing at runtime: this is **compile‑time** overload resolution |
+| `Context.startActivity()` | your call | an `Activity` context vs an `Application` context | the app context needs `FLAG_ACTIVITY_NEW_TASK` |
+
+**The test for any row:** if you could delete an `if`/`when` on type because the object
+already knows what to do, that's **runtime** polymorphism. If the compiler picked the
+method from the argument types, that's **overloading**.
+
+### 🔍 One call, many outcomes
+
+```mermaid
+flowchart TB
+    F["Framework: view.draw(canvas)"] --> D{"which View is this really?"}
+    D -->|TextView| T["draws glyphs via a text layout"]
+    D -->|ImageView| I["draws a Drawable"]
+    D -->|CircleView| C["canvas.drawCircle(...)"]
+```
+
+The framework never wrote a single `if` about your class — it just called `onDraw()`
+and your object supplied the behaviour. That is why adding a new view type requires
+**zero** changes to the framework.
 
 ### 📚 Learn more
 - Kotlin polymorphism / overriding: <https://kotlinlang.org/docs/inheritance.html#overriding-methods>
@@ -574,6 +694,22 @@ and design patterns are linked.
 6. ✅ **`WorkManager` `Constraints`** — composed configuration objects.
 7. ✅ **`OkHttpClient` interceptors** — behaviour added by composition.
 
+### 🧩 How each Android example maps onto composition
+
+| Android API | The subclass tree it **avoids** | The composed collaborator (`has‑a`) | Why composing wins here |
+|---|---|---|---|
+| Jetpack Compose | one `View` subclass per widget variant | child composables called inside a function | behaviour combines freely; no class explosion |
+| Kotlin `class A : B by b` | a base class you'd otherwise extend just to reuse its code | the delegate `b` — an **interface** implementation | you choose which members to forward and which to replace *(`by` only works for an **interface**, never a superclass)* |
+| `RecyclerView` collaborators | a `GridRecyclerViewWithDividers` subclass | `LayoutManager`, `ItemAnimator`, `ItemDecoration`, `Adapter` | 4 pluggable axes instead of one subclass per combination |
+| `ViewModel` holding a `Repository` | `class UserViewModel : UserRepository()` | an injected `UserRepository` | a fake swaps in for tests, and no repository API leaks onto the ViewModel |
+| `CoordinatorLayout.Behavior` | subclassing every child view | a `Behavior` attached through layout params | the same behaviour is reused across unrelated views |
+| `WorkManager` `Constraints` | `NetworkOnlyWorker`, `ChargingWorker`, `NetworkAndChargingWorker`… | a `Constraints` object on the request | constraints **combine** instead of multiplying classes |
+| `OkHttpClient` interceptors | `LoggingOkHttpClient : OkHttpClient()` | a list of `Interceptor`s | order and count are decided at runtime |
+
+**The test for any row:** count how many classes you'd need if every combination
+required its own subclass. If the answer grows multiplicatively, composition is the
+answer.
+
 ### 📚 Learn more
 - Kotlin delegation: <https://kotlinlang.org/docs/delegation.html>
 - See [Strategy](05-behavioral-patterns.md#strategy) and [Decorator](04-structural-patterns.md#decorator).
@@ -631,6 +767,23 @@ class House {
 8. ✅ **Association — a `ViewModel` referencing a `UseCase`** — a stored reference
    with independent lifetimes.
 
+### 🧩 How each Android example maps onto the three relationships
+
+| Android relationship | Kind | The **whole** | The **part** | Lifetime rule |
+|---|---|---|---|---|
+| `Activity` and its `Window` | composition | `Activity` | its `PhoneWindow` | created with, torn down with the activity |
+| `ViewGroup` and its children ≈ | exclusive containment | parent | child views | a child has **one** parent at a time, but it can be removed and re‑parented — so it isn't strict "dies with the whole" composition. The **child** stores its own `LayoutParams`; the parent creates and interprets them |
+| `ViewModel` and `viewModelScope` | **composition** | `ViewModel` | `CoroutineScope` | the scope is **cancelled automatically when the ViewModel is cleared** (just before `onCleared()` runs) — textbook ownership |
+| `LifecycleOwner` and `Lifecycle` | **composition** | the owner | `Lifecycle` | dies with the owner |
+| `ViewGroup` and its children ≈ | composition‑like | parent | child views | parent drives layout/draw, but the **child** stores its own `LayoutParams` |
+| `RecyclerView.Adapter` and its item list | **aggregation** | your adapter subclass | `List<Item>` | items are created elsewhere and outlive the adapter *(the **base** `RecyclerView.Adapter` holds no list — your subclass, or `ListAdapter`, supplies one)* |
+| `Repository` and its `DataSource`s | **aggregation** | repository | data sources | the DI graph owns them; the repository only references them |
+| `Presenter` → `View` interface | **association** | — | — | just a reference — and you **must** release it or you leak the view |
+| `ViewModel` → `UseCase` | **association** | — | — | a stored reference with fully independent lifetimes |
+
+**The test for any row:** ask *"if I destroy the whole, must the part die too?"*
+Yes → composition. No, but it's mine to hold → aggregation. Neither → association.
+
 ---
 
 ## Interface vs Abstract Class
@@ -684,7 +837,27 @@ logic.
 - **Interfaces:** `OnClickListener`, `Parcelable`, `Runnable`, `Comparable`, your
   `UserRepository`.
 - **Abstract classes:** `RecyclerView.Adapter`, `RecyclerView.ViewHolder`, `Drawable`,
-  `Context`, `Animator`, `ViewModel` (open class).
+  `Context`, `Animator`, `ViewModel`.
+
+### 🧩 How each Android example maps onto the choice
+
+| Android type | Interface or abstract class? | Why it *had* to be that |
+|---|---|---|
+| `View.OnClickListener` | **interface** | a pure capability — any class, even an `Activity`, can be clickable |
+| `Parcelable` | **interface** | a capability bolted onto otherwise unrelated model classes |
+| `Runnable`, `Comparator<T>` | **interface** | single‑method contracts, so a lambda can satisfy them (SAM). *(Careful: `Comparable<T>` is **not** a Kotlin `fun interface` — implement it with a class or object.)* |
+| your `UserRepository` | **interface** | so a test can substitute a fake without inheriting anything |
+| `RecyclerView.Adapter` | **abstract class** | it holds **state** (observers, `hasStableIds`) and gives you real methods like `notifyItemChanged()` |
+| `RecyclerView.ViewHolder` | **abstract class** | it stores `itemView` and position bookkeeping — state again |
+| `Drawable` | **abstract class** | it keeps bounds, current state and a callback |
+| `Context` | **abstract class** | a large shared API surface with real implementations behind it |
+| `Animator` | **abstract class** | it holds listener and pause state, and declares the duration/interpolator API that subclasses fill in |
+| `ViewModel` | **abstract class** — with **no abstract members** | you extend it purely to inherit real behaviour (`viewModelScope`, the `onCleared()` hook), not to fill in blanks |
+
+**The test for any row:** does the base type need to **hold a field** or **run
+constructor logic**? Then it must be a **class**, not an interface. Make that class
+`abstract` only when it is *incomplete* or must never be instantiated on its own —
+state alone doesn't require `abstract`.
 
 ---
 
@@ -736,6 +909,23 @@ class EmailValidator{ fun validate() {} }
 
 > These are **heuristics, not quotas.** "One ViewModel per screen" is a good default,
 > not a rule — judge by what changes together.
+
+### 🧩 How each Android practice maps onto coupling & cohesion
+
+| Android practice | Effect on **coupling** | Effect on **cohesion** | Why |
+|---|---|---|---|
+| Constructor‑injecting a `UserRepository` **interface** | ⬇️ low | — | the ViewModel names an abstraction, never Retrofit or Room |
+| Injecting a `CoroutineDispatcher` | ⬇️ low | — | no hard‑coded `Dispatchers.IO`, so tests can drive time |
+| One `UseCase` class per business action | ⬇️ | ⬆️ high | each type holds exactly one policy |
+| A Room DAO per cohesive area | ⬇️ | ⬆️ high | queries live next to the data they describe *(one DAO per entity is a convention, not a rule — a DAO may join several entities)* |
+| Feature modules depending only on `:core:domain` | ⬇️ low | ⬆️ high | features can't reach each other's internals |
+| ❌ `Utils.kt` with 40 unrelated functions | — | ⬇️ very low | nothing in the file changes for the same reason |
+| ❌ An Activity that parses JSON **and** animates **and** queries the DB | ⬆️ high | ⬇️ low | three unrelated reasons to edit one file |
+| ❌ `Retrofit.Builder()` constructed inside a ViewModel | ⬆️ high | ⬇️ | the ViewModel is welded to one HTTP client, so tests must stand up or intercept real HTTP instead of passing a fake |
+
+**The test for any row:** if changing a library forces you to edit a class that has
+nothing to do with that library, coupling is too high. If a file changes for several
+unrelated reasons, cohesion is too low.
 
 ---
 

@@ -116,7 +116,7 @@ classDiagram
     class Adapter~VH~ {
         <<abstract>>
         +getItemCount() int
-        +onCreateViewHolder() VH
+        +onCreateViewHolder(parent ViewGroup, viewType int) VH
         +onBindViewHolder(VH, pos)
     }
     class UserAdapter {
@@ -186,9 +186,8 @@ fills in the same three roles from the UML:
 |---|---|---|---|
 | `InputStreamReader` | `Reader` — characters | `InputStream` — bytes | charset decoding (UTF‑8 → chars) |
 | `Arrays.asList(arr)` | `List<T>` | `T[]` array | index lookups → array slots |
-| `CursorWrapper` | `Cursor` | another `Cursor` | column remapping / filtering |
 | `RecyclerView.Adapter` | "rows RecyclerView can show" | your `List<User>` | position → bound `ViewHolder` |
-| Retrofit `CallAdapter` | `Flow` / `Single` / `CompletableFuture` | Retrofit's `Call<T>` | callback → your async type |
+| Retrofit `CallAdapter` | `Single` / `CompletableFuture` / `Flow` | Retrofit's `Call<T>` | callback → your async type *(coroutines need no adapter — just `suspend fun`)* |
 | Room `@TypeConverter` | a DB primitive (`Long`) | your `LocalDate` | object ↔ storable value |
 | `WindowInsetsCompat` | one modern inset API | different per‑API‑level insets | version branching hidden |
 
@@ -208,11 +207,17 @@ Adapter.
 5. ✅ **Retrofit `CallAdapter`** — adapts `Call<T>` to another return type. Built‑in
    artifacts exist for **RxJava, `CompletableFuture`, Guava**; **`Flow`/`LiveData`
    are *not* official** — they need a community/custom `CallAdapter.Factory`.
+   *(For coroutines you usually need no `CallAdapter` at all: since Retrofit 2.6 you
+   just declare `suspend fun`, and wrap it in `flow { }` in your repository if you
+   want a `Flow`.)*
 6. ≈ **Gson `TypeAdapter`**, **Room `@TypeConverter`** — converters/serialization
    strategies (adapter *in the broad sense*, not a canonical object adapter).
 7. ≈ **`WindowInsetsCompat` / `*Compat` wrappers** — compatibility adapters across
    API levels.
-8. ✅ **`android.database.CursorWrapper`** — wraps/adapts a `Cursor`.
+8. ↔ **`android.database.CursorWrapper`** — often called an Adapter, but it
+   **implements `Cursor` while wrapping a `Cursor`** — the same interface on both
+   sides. That's a **Decorator/Proxy**, not an Adapter (an Adapter must bridge *two
+   different* interfaces).
 
 ### 🔀 Commonly confused with
 Adapter (change an interface to what a client expects) vs **Decorator** (same
@@ -344,9 +349,11 @@ side ever varies, you want plain inheritance or Strategy — not Bridge.
 > really Strategy, Facade, or plain pluggable implementations. Honest picture:
 1. ✅ **JDBC‑style API vs driver implementations** — a stable abstraction over
    swappable back‑end implementations. The clearest real‑world Bridge.
-2. ≈ **`WorkManager` API vs its `JobScheduler`/`AlarmManager`/`GcmNetworkManager`
+2. ≈ **`WorkManager` API vs its `JobScheduler` / `AlarmManager`+`BroadcastReceiver`
    backends** — the public API is decoupled from the implementation chosen per API
-   level. Bridge‑*like* at the framework boundary (it's also a Facade).
+   level. Bridge‑*like* at the framework boundary (it's also a Facade). *(Support for
+   `GcmNetworkManager` / `FirebaseJobDispatcher` was removed back in WorkManager
+   2.1–2.2, so don't expect to find it.)*
 3. ≈ **`MediaPlayer` / `ExoPlayer` `Player` interface vs underlying decoders/renderers**
    — a stable playback abstraction over pluggable implementations.
 4. ≈ **`SensorManager` API vs device HAL** — a system‑architecture boundary that
@@ -717,11 +724,18 @@ classDiagram
         -in InputStream
     }
     InputStream <|-- FileInputStream : the real source
-    InputStream <|-- BufferedInputStream : adds buffering
-    InputStream <|-- GZIPInputStream : adds decompression
-    BufferedInputStream --> InputStream : wraps
-    GZIPInputStream --> InputStream : wraps
+    InputStream <|-- FilterInputStream : abstract decorator base
+    FilterInputStream <|-- BufferedInputStream : adds buffering
+    FilterInputStream <|-- InflaterInputStream
+    InflaterInputStream <|-- GZIPInputStream : adds decompression
+    FilterInputStream --> InputStream : wraps
 ```
+
+> 🔑 **`FilterInputStream` is the actual Decorator base class in `java.io`.** It *is* an
+> `InputStream` **and** holds one, forwarding every call to the wrapped stream.
+> `BufferedInputStream` extends it directly; `GZIPInputStream` reaches it via
+> `InflaterInputStream`. Neither extends `InputStream` directly — if you look them up
+> in Android Studio you'll see `FilterInputStream` in the middle.
 
 ```kotlin
 val stream = GZIPInputStream(BufferedInputStream(FileInputStream("data.gz")))

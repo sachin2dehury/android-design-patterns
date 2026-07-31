@@ -849,15 +849,18 @@ val pizza = Pizza.Builder("L")
 
 ### 🧩 How each Android example maps onto the pattern
 
-| Android API | **Builder** | **Required args** (constructor) | **Optional args** (setters) | **Product** from `build()` |
+| Android API | **Builder** | **Required args** (constructor) | **Optional args** (setters) | **Product** from `build()` * |
 |---|---|---|---|---|
 | Notifications | `NotificationCompat.Builder` | context, channel id | title, text, icon, actions, priority… | `Notification` (immutable) |
-| Dialogs | `AlertDialog.Builder` | context | title, message, buttons, items… | `AlertDialog` |
+| Dialogs | `AlertDialog.Builder` | context | title, message, buttons, items… | `AlertDialog` — via **`.create()`** (or `.show()`), not `.build()` |
 | Networking | `Retrofit.Builder` | — | baseUrl, client, converters, call adapters | `Retrofit` (immutable, shareable) |
 | HTTP client | `OkHttpClient.Builder` | — | interceptors, timeouts, cache, dispatcher | `OkHttpClient` |
-| Database | `Room.databaseBuilder(...)` | context, class, name | migrations, callbacks, journal mode | `RoomDatabase` |
+| Database | `Room.databaseBuilder(...)` | context, class, name | migrations, callbacks, journal mode | `RoomDatabase` — entry point is a **static factory**, terminal call is still `.build()` |
 | Background work | `OneTimeWorkRequest.Builder` | worker class | constraints, backoff, input data, tags | `WorkRequest` |
 | URLs | `Uri.Builder` | — | scheme, authority, path, query params | `Uri` |
+
+\* Most builders finish with `build()`; `AlertDialog.Builder` uses `create()` / `show()`.
+Same pattern, different method name.
 
 **The test for any row:** there must be **two distinct types** — a mutable builder and
 a separate (usually immutable) product from `build()`/`create()`. If chaining just
@@ -1116,10 +1119,12 @@ one**, rather than building it from scratch. **Always ask "deep or shallow?"** �
 2. ✅ **Copy constructors**: `Intent(Intent)`, `Bundle(Bundle)`, `ContentValues(cv)`,
    `Matrix(src)`, `Rect(r)`, `Paint(p)` — construct a new object *from* an existing
    one. (Note: `Bundle(Bundle)` is a **shallow** copy; use `deepCopy()` for nested.)
-2. ✅ **`Bitmap.copy(config, mutable)`** — produces an independent bitmap copy.
+3. ✅ **`Bitmap.copy(config, mutable)`** — produces an independent bitmap copy.
 4. ≈ **`Drawable.getConstantState()?.newDrawable()`** — creates a new drawable
    **sharing** constant state (a Flyweight/prototype hybrid, **not** an independent
    clone). Call **`mutate()`** before changing it, or you'll affect all instances.
+   *(`getConstantState()` returns `null` for drawables that don't support state
+   sharing — handle that case instead of silently skipping the copy.)*
 5. ≈ **`Object.clone()` / `Cloneable`** (`ArrayList.clone()`) — Java's built‑in
    clone; famously error‑prone (shallow, no constructor call) → avoid in new code.
 6. ✅ **MVI/state reducers** — `state.copy(field = newValue)` on every update.
@@ -1324,10 +1329,17 @@ flowchart TD
 ```
 
 **The component hierarchy** (each inherits its parent's bindings):
-`SingletonComponent` → `ActivityRetainedComponent` → { `ViewModelComponent`,
-`ActivityComponent` }. That's why `@HiltViewModel` ViewModels can inject `@Singleton`
-objects, and why they survive rotation — `ActivityRetainedComponent` outlives the
-Activity.
+
+```
+SingletonComponent ─┬─► ActivityRetainedComponent ─┬─► ViewModelComponent
+                    │                              └─► ActivityComponent ─► FragmentComponent ─► ViewComponent
+                    └─► ServiceComponent
+```
+
+That's why `@HiltViewModel` ViewModels can inject `@Singleton` objects, and why they
+survive rotation — `ActivityRetainedComponent` outlives the Activity. Note that
+`ServiceComponent` (scoped with `@ServiceScoped`) hangs off `SingletonComponent`
+directly, so it's a **sibling** branch, not a child of the Activity chain.
 
 **The flow, step by step:**
 1. `UserActivity` asks for a `UserViewModel` via `by viewModels()`.
@@ -1457,8 +1469,9 @@ several tiers of reuse**, not one:
 
 ```mermaid
 flowchart TD
-    A[Row scrolls off screen] --> B["Scrap<br/>(transient, during one layout pass)"]
-    B --> C["mCachedViews<br/>(small, keeps position + data — no re-bind)"]
+    A[Row scrolls off screen] --> C["mCachedViews<br/>(small, keeps position + data — no re-bind)"]
+    A2["A layout pass<br/>(notifyDataSetChanged / DiffUtil)"] --> B["Scrap<br/>(transient — lives only inside that one layout pass)"]
+    B --> C
     C -->|evicted| D["onViewRecycled()<br/>→ RecycledViewPool (shared, by viewType)"]
     E[New row needs to appear] --> F{"Reusable holder available?"}
     F -->|"from scrap / cache"| G[reuse, often WITHOUT re-binding]
@@ -1469,8 +1482,10 @@ flowchart TD
 ```
 
 **The flow, step by step:**
-1. A row leaves the screen. Its `ViewHolder` first goes to **scrap** (used within a
-   single layout pass) or to **`mCachedViews`**.
+1. A row leaves the screen during a normal scroll and its `ViewHolder` goes straight
+   into **`mCachedViews`**. (**Scrap** is a different route: the `LayoutManager`
+   detaches views into it during a *layout pass* — the kind triggered by
+   `notifyDataSetChanged()` or a `DiffUtil` update — and it only lives for that pass.)
 2. `mCachedViews` is special: it remembers the holder's **position and data**, so if
    you scroll back immediately it's reused **without re‑binding at all**.
 3. When evicted from that cache, `onViewRecycled()` runs and the holder enters the
@@ -1478,7 +1493,9 @@ flowchart TD
 4. Needing a new row, `RecyclerView` looks for a compatible holder. From the pool it
    must call `onBindViewHolder()` to load fresh data.
 5. `onCreateViewHolder()` runs **whenever no compatible holder exists** — commonly at
-   startup, on a new `viewType`, or when the pool has been drained.
+   startup, on a new `viewType`, when the pool has been drained, or when the
+   per‑`viewType` cap (`setMaxRecycledViews()`) is so low that the pool throws away
+   holders it could have kept.
 
 ```kotlin
 // Called relatively rarely — inflation is EXPENSIVE:
@@ -1546,7 +1563,9 @@ similar but separate pool: `MotionEvent.obtain()` / `recycle()`.)*
 2. ✅ **`Message.obtain()` / `Message.recycle()`** — `Handler`/`Looper` recycle a
    static pool of `Message` objects.
 3. ✅ **`ThreadPoolExecutor`** — reuses worker threads.
-4. ✅ **Glide/Fresco `BitmapPool`** — reuses bitmap memory across image loads.
+4. ✅ **Glide's `BitmapPool`** — reuses `Bitmap` memory across image loads. *(Fresco
+   solves the same problem differently, with reference‑counted native‑heap bitmaps
+   behind `CloseableReference<Bitmap>` — same goal, different mechanism.)*
 5. ✅ **`androidx.core.util.Pools.SimplePool` / `SynchronizedPool`** — Android's
    built‑in generic object pool utility.
 6. ✅ **OkHttp `ConnectionPool`** — reuses HTTP connections/sockets.

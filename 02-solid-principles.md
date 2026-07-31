@@ -163,6 +163,27 @@ Each class now has **one** reason to change — and each is independently testab
 10. ⚠️ **Anti‑example:** a shared `Utils.kt` with `formatDate()`, `uploadImage()`,
     `validateEmail()` — classic low cohesion, an SRP violation at file level.
 
+### 🧩 How each Android example maps onto SRP
+
+| Android example | The **one responsibility** | The **one reason it changes** |
+|---|---|---|
+| Activity / Fragment in MVVM | render state and forward user events | the **UI design** changes |
+| `ViewModel` | hold and shape the state one screen needs | the **screen's behaviour** changes |
+| `Repository` | decide *where* data comes from (cache vs network) | the **caching / sync policy** changes |
+| `DataSource` (Room DAO, Retrofit API) | talk to exactly **one** origin | that origin's **schema or endpoint** changes |
+| `GetUserUseCase` | perform one business action | the **business rule** changes |
+| `RecyclerView.Adapter` | bind data into a `ViewHolder` | row **content** changes |
+| `RecyclerView.LayoutManager` | position children | the **layout** changes |
+| `ItemAnimator` / `ItemDecoration` | animate / decorate rows | visual polish changes |
+| Room `@Entity` / `@Dao` / `RoomDatabase` | schema / queries / database config | table shape / one query / the db version |
+| Retrofit `Converter.Factory` / `Interceptor` / `CallAdapter` | serialise / decorate the request / adapt the return type | data format / auth policy / async style |
+| `Worker` / `Constraints` / `WorkRequest` | do the job / say *when* / say *how it's scheduled* | job logic / conditions / scheduling policy |
+| `UserDto.toDomain()` mapper | translate between two layers' models | either model changes |
+| ❌ `Utils.kt` | *many unrelated things* | almost **anything** — the giveaway |
+
+**The test for any row:** say the type's job out loud in one sentence **without using
+the word "and"**. If you can't, it has more than one responsibility.
+
 ### 📚 Learn more
 - Android architecture (SRP in practice): <https://developer.android.com/topic/architecture>
 
@@ -275,6 +296,25 @@ fun View.fadeIn(duration: Long = 300) {
 9. ✅ **Timber `Tree`** — plant a new `Tree` to change logging destination.
 10. ✅ **`WorkManager` `Worker` subclasses** / **Hilt modules** — new bindings added
     without editing the injector.
+
+### 🧩 How each Android example maps onto OCP
+
+| Android API | **Closed** — the code you never edit | **Open** — the extension point | How you actually extend it |
+|---|---|---|---|
+| OkHttp | the call's chain execution | `Interceptor` | `.addInterceptor(AuthInterceptor())` |
+| `RecyclerView` | `RecyclerView` itself | `ItemDecoration` | `addItemDecoration(DividerItemDecoration(…))` |
+| `RecyclerView` | its layout and scroll driving code | `LayoutManager` | write a subclass, then `setLayoutManager()` |
+| Retrofit | request execution | `Converter.Factory`, `CallAdapter.Factory` | `.addConverterFactory(…)` |
+| Glide / Coil | the image‑loading pipeline | `Transformation` | `.transform(BlurTransformation())` |
+| Compose | the composable's own body | `Modifier` | `Modifier.padding().clickable()` |
+| Animation framework | `ValueAnimator`'s frame loop | `TimeInterpolator` | `setInterpolator(MyCurve())` |
+| Timber | every `Timber.d()` call site | `Tree` | `Timber.plant(CrashlyticsTree())` |
+| `WorkManager` | the scheduling engine | `Worker` / `CoroutineWorker` | add a new worker class |
+| Hilt | the generated component code | `@Module` + `@Provides` / `@Binds` | add a binding — the injector is never edited |
+| Kotlin extension functions ≈ | `View`, `String`, `Context` | new top‑level functions | *statically dispatched: it widens the API surface, it does not add polymorphic behaviour* |
+
+**The test for any row:** to add the new behaviour, did you **add a file** or **edit an
+existing `when`**? Adding a file = OCP satisfied.
 
 ### 📚 Learn more
 - Strategy pattern (OCP's main tool): [05 · Strategy](05-behavioral-patterns.md#strategy)
@@ -413,6 +453,24 @@ The compiler now prevents the bug instead of failing at runtime.
 10. ⚠️ **Your own code:** an interface method you implement as `TODO()` or `{}` in one
     implementation is the LSP violation you're most likely to actually ship.
 
+### 🧩 How each Android example maps onto LSP
+
+| Android supertype | The contract every subtype must honour | What actually breaks when it's violated |
+|---|---|---|
+| `View` | `onMeasure()` must respect the incoming `MeasureSpec` **and** call `setMeasuredDimension()` (directly or via `super.onMeasure()`) | layouts size wrongly, or an `IllegalStateException` ending in `#onMeasure() did not set the measured dimension by calling setMeasuredDimension()` |
+| `RecyclerView.Adapter` | `getItemCount()` must match the data you bind, and every change must be notified | `IndexOutOfBoundsException` / "Inconsistency detected" crashes |
+| `Parcelable` | `writeToParcel` and `createFromParcel` must be **symmetric** (same order, same types) | silently corrupted data after process death |
+| `equals()` / `hashCode()` | equal objects **must** produce equal hash codes | `HashMap` / `HashSet` quietly lose entries — no exception, just wrong behaviour |
+| `Comparator` ≈ | ordering must be transitive and consistent | results are **unspecified**. TimSort *may* detect it and throw `IllegalArgumentException` (often "Comparison method violates its general contract!"), but neither the detection nor that message is guaranteed — frequently you just get a silently wrong order |
+| `InputStream` | `read()` must return **`-1`** at end of stream | consumers loop forever |
+| `Fragment` / `Activity` callbacks ≈ | callbacks whose base implementation is marked `@CallSuper` — such as `Activity.onCreate()` — must call `super` | `SuperNotCalledException` *(strictly Template Method contract enforcement. Don't over‑generalise: not every override requires `super`)* |
+| `Context` ≈ | an `Application` context has a `Resources.Theme` but no Activity‑specific themed wrapper or window token | inflated UI can pick up the wrong theme, and showing a normal dialog typically fails with `BadTokenException` *(really a precondition/capability mismatch)* |
+| `Collections.unmodifiableList()` ↔ | `List.add` is a **documented optional operation** | `UnsupportedOperationException` — legal per the contract, but proof the interface was weakly designed (exactly why Kotlin splits `List` from `MutableList`) |
+| ⚠️ your own `TODO()` override | the interface promised the method works | the crash you actually ship |
+
+**The test for any row:** could a caller holding **only the supertype** be surprised by
+what your subtype does? If yes, the subtype broke the contract.
+
 ### 📚 Learn more
 - Kotlin collections (read‑only vs mutable): <https://kotlinlang.org/docs/collections-overview.html>
 
@@ -541,6 +599,57 @@ editText.doAfterTextChanged { validate(it.toString()) }
 
 > 🔑 **The distinction to remember:** *segregation* changes the **interface**;
 > *defaults/adapters* only change how much **boilerplate you type**.
+
+### 🧩 How each Android example maps onto ISP
+
+| Android interface | The **client** | Methods it genuinely needs | Verdict |
+|---|---|---|---|
+| `OnClickListener` / `OnLongClickListener` / `OnFocusChangeListener` | whoever owns the view | **1** each | ✅ **segregated by design** — three tiny interfaces instead of one fat `ViewListener` |
+| Kotlin `fun interface` (SAM) | any caller | **1** | ✅ single‑method by construction; a lambda satisfies it |
+| `UserReader` / `UserWriter` split | a read‑only screen | reads only | ✅ writes aren't even callable from that screen |
+| Room DAOs split per cohesive area | one feature | its own queries | ✅ versus one `AppDao` with 60 methods *(a DAO may span several entities — split by what changes together)* |
+| Retrofit API per feature | one feature | its own endpoints | ✅ versus one `ApiService` with 80 endpoints |
+| `TextWatcher` | usually "text changed" only | **1 of 3** | ⚠️ fat — KTX `doAfterTextChanged { }` hides the pain |
+| `Animator.AnimatorListener` | usually "on end" | **1 of 4** | ⚠️ fat — `AnimatorListenerAdapter`, then KTX `doOnEnd { }` |
+| `Application.ActivityLifecycleCallbacks` | usually one callback | **1 of 7 required** | ⚠️ fat — the original seven are still **required** (later additions do have defaults) |
+| `DefaultLifecycleObserver` ≈ | usually 1–2 | every method has a no‑op default | ≈ **convenience, not segregation** — the interface is still wide |
+| `RecyclerView.OnScrollListener` ≈ / `SensorEventListener` | 1 | empty defaults / `onAccuracyChanged` is nearly always empty | ≈ the same trade‑off |
+
+**The test for any row:** count the methods a client is **forced to write but leaves
+empty**. Zero = segregated. More than zero = a fat interface, whether or not defaults
+hide the typing.
+
+### 🔍 Segregated vs fat, drawn
+
+```mermaid
+classDiagram
+    class OnClickListener {
+        <<interface>>
+        +onClick(View)
+    }
+    class OnLongClickListener {
+        <<interface>>
+        +onLongClick(View) Boolean
+    }
+    class MyFragment
+    OnClickListener <|.. MyFragment
+
+    class TextWatcher {
+        <<interface>>
+        +beforeTextChanged()
+        +onTextChanged()
+        +afterTextChanged()
+    }
+    class MyTextWatcher {
+        +beforeTextChanged() EMPTY
+        +onTextChanged() EMPTY
+        +afterTextChanged() WANTED
+    }
+    TextWatcher <|.. MyTextWatcher
+```
+
+`MyFragment` implements **only** what it uses. `MyTextWatcher` is forced to write two
+empty methods — that's the cost ISP is trying to remove.
 
 ### 📚 Learn more
 - Kotlin functional (SAM) interfaces: <https://kotlinlang.org/docs/fun-interfaces.html>
@@ -677,7 +786,10 @@ class UserViewModel @Inject constructor(
 1. ✅ **Hilt/Dagger `@Binds`** — bind `UserRepository` → `DefaultUserRepository`; the
    ViewModel only ever sees the interface.
 2. ✅ **`interface UserRepository` in `:core:domain`, impl in `:core:data`** — the
-   standard multi‑module inversion (data module *depends on* domain, not vice versa).
+   strict Clean Architecture inversion: the data module *depends on* domain, not the
+   other way round. *(One valid layout among several — Google's modularization guide
+   documents feature modules depending on data modules instead. See
+   [Clean Architecture](06-architectural-patterns.md#clean-architecture).)*
 3. ✅ **Constructor injection into `ViewModel`** via `@HiltViewModel` /
    `ViewModelProvider.Factory`.
 4. ✅ **Testing with fakes** — `@TestInstallIn` / `@BindValue` swap a real repository
@@ -698,6 +810,43 @@ class UserViewModel @Inject constructor(
    framework‑instantiated classes.
 10. ✅ **Compose previews & `@PreviewParameter`** — pass fake state/repos so previews
     render without real data sources.
+
+### 🧩 How each Android example maps onto DIP
+
+| Android example | **High‑level policy** | The **abstraction** it depends on | The **low‑level detail** | Real dependency inversion? |
+|---|---|---|---|---|
+| Hilt `@Binds` | `UserViewModel` | `UserRepository` | `DefaultUserRepository` | ✅ — you own the interface |
+| a domain‑owned port | `:feature:profile` | `UserRepository` declared in `:core:domain` | the implementation in `:core:data` | ✅ — in this strict layout `:core:data` depends on `:core:domain`. *(This is one valid arrangement, not a universal Android rule — see [Clean Architecture](06-architectural-patterns.md#clean-architecture) for the trade‑off.)* |
+| a `Clock` / time provider | expiry or scheduling logic | your `TimeProvider` | `System.currentTimeMillis()` | ✅ — you own it |
+| `CoroutineDispatcher` injection | any suspending logic | `CoroutineDispatcher` | `Dispatchers.IO` or `StandardTestDispatcher` | ✅ — a stable, general‑purpose abstraction you choose per call site |
+| constructor injection into a `ViewModel` | the ViewModel | its constructor parameter types | whatever Hilt supplies | ⚠️ **DI, not automatically DIP** — it inverts only if those parameter types are abstractions you own |
+| `@TestInstallIn` / `@BindValue` | the test | the same port | a fake implementation | ⚠️ a *consequence* of DIP, not DIP itself |
+| Compose `@PreviewParameter` | the preview | your state type | fake data | ⚠️ just supplies sample values — no inversion involved |
+| `WorkerFactory` / `FragmentFactory` | your DI graph | the factory extension point | framework instantiation | ⚠️ an extension point that *lets* you inject *(`WorkerFactory` is an abstract class; `FragmentFactory` is a subclassable class — neither is an interface)* |
+| Retrofit `UserApi` ↔ | your repository | `interface UserApi` | a generated dynamic **proxy** | ↔ — you author it, but it's framework‑annotated and lives in the **data** layer. Useful and testable, but it is not a domain‑owned port |
+| Room `@Dao` ↔ | your repository | `UserDao` | the generated `UserDao_Impl` | ↔ — same caveat |
+
+**The test for any row:** ask *"who owns the interface, and who has to change if I swap
+the implementation?"* Real inversion means the **consumer** owns the abstraction. If a
+framework defines it, you still get the testability benefit — just not the
+architectural one.
+
+### 🔍 What "inverted" actually means
+
+```mermaid
+flowchart TB
+    subgraph BEFORE["❌ Before — the arrow points down at a detail"]
+        VM1["UserViewModel<br/>high-level policy"] --> API1["RetrofitUserApi<br/>low-level detail"]
+    end
+    subgraph AFTER["✅ After — the detail points up at the abstraction"]
+        VM2["UserViewModel<br/>high-level policy"] --> PORT["UserRepository<br/>interface, owned by domain"]
+        IMPL["DefaultUserRepository<br/>low-level detail"] -.->|implements| PORT
+    end
+```
+
+Nothing about the arrow from the ViewModel changed — what flipped is the **detail's**
+arrow. It now points *up* at an abstraction your domain owns, so the domain layer can
+be compiled, read and tested without Retrofit or Room anywhere in sight.
 
 ### 📚 Learn more
 - DI on Android: <https://developer.android.com/training/dependency-injection>

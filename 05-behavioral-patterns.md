@@ -86,7 +86,11 @@ name.observe(lifecycleOwner) { updated -> textView.text = updated }
 // Kotlin Flow / StateFlow — coroutine-based observer stream
 val uiState = MutableStateFlow(UiState.Loading)
 lifecycleScope.launch {
-    uiState.collect { state -> render(state) }
+    // ⚠️ repeatOnLifecycle stops collecting when the screen is STOPPED.
+    // A bare lifecycleScope.launch { collect { } } keeps running in the background.
+    repeatOnLifecycle(Lifecycle.State.STARTED) {
+        uiState.collect { state -> render(state) }
+    }
 }
 ```
 
@@ -102,8 +106,11 @@ lifecycleScope.launch {
 
 Rules of thumb:
 - **State that the UI renders** → `StateFlow` (Compose) or `LiveData` (Views).
-- **One‑shot events** that must fire exactly once → `SharedFlow`/`Channel`, **not**
+- **One‑shot events** that must fire exactly once → a buffered `Channel` (or a
+  `SharedFlow`), **not**
   `StateFlow` (a re‑subscribing collector would replay the last state).
+  Prefer `Channel` when losing an event is unacceptable: a `SharedFlow` with
+  `replay = 0` silently **drops** emissions made while nothing is collecting.
 - **A stream of data** from Room/Retrofit → cold `Flow`, converted to `StateFlow`
   with `.stateIn(...)` at the ViewModel boundary.
 - Always collect with **`repeatOnLifecycle(STARTED)`** or
@@ -197,7 +204,7 @@ you'll navigate, log, or show a dialog — **that's the decoupling.**
 
 | Android API | **Subject** (holds state / fires events) | **Observer** | How you subscribe | How you unsubscribe |
 |---|---|---|---|---|
-| `LiveData` | `MutableLiveData` in a ViewModel | your `Observer` lambda | `observe(owner) { }` | **automatic** at `DESTROYED` |
+| `LiveData` | `MutableLiveData` in a ViewModel | your `Observer` lambda | `observe(owner) { }` | **automatic** — delivery pauses at `STOPPED`, the observer is removed at `DESTROYED` |
 | `StateFlow` | `MutableStateFlow` in a ViewModel | the collector | `collect { }` | when the coroutine scope cancels |
 | Compose | `StateFlow` / `mutableStateOf` | the composable | `collectAsStateWithLifecycle()` | automatic on leaving composition |
 | Room | the table | your `Flow` collector | return `Flow<T>` from a `@Dao` | scope cancellation |
@@ -602,10 +609,18 @@ stateDiagram-v2
     ENQUEUED --> BLOCKED: waiting on prerequisite
     BLOCKED --> ENQUEUED
     ENQUEUED --> CANCELLED
+    RUNNING --> CANCELLED
+    BLOCKED --> CANCELLED
     SUCCEEDED --> [*]
+    FAILED --> [*]
+    CANCELLED --> [*]
 ```
 `WorkManager` exposes this as an observable state, and what your worker is *allowed*
 to do depends entirely on which state it's in — State pattern at framework scale.
+
+**Three terminal states**, not one: `SUCCEEDED`, `FAILED` and `CANCELLED`. Once work
+reaches any of them it never runs again. And `cancelWorkById()` works from **any**
+non‑terminal state — `ENQUEUED`, `RUNNING` or `BLOCKED` — not just `ENQUEUED`.
 
 ### ✅ When to use
 - An object's behavior depends heavily on its state and it's full of
@@ -1115,7 +1130,7 @@ Chess().play()
 | `RecyclerView.Adapter` | the binding cycle | `onCreateViewHolder`, `onBindViewHolder` | `RecyclerView` |
 | `Service` | the service lifecycle | `onStartCommand`, `onBind`, `onDestroy` | the system |
 | `Application` | process startup | `onCreate` | the system |
-| `CoroutineWorker` | the work execution flow | `doWork()` | `WorkManager` |
+| `CoroutineWorker` | the work execution flow | `suspend doWork()` | `WorkManager` |
 | `ContentProvider` | the CRUD contract | `query`, `insert`, `update`, `delete` | any client app |
 
 **The test for any row:** you write methods you **never call yourself** — the

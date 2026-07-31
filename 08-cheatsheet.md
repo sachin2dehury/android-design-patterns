@@ -143,7 +143,7 @@
 | extension function | Decorator/Adapter (stateless) |
 | `StateFlow` / `Flow` | Observer / reactive streams |
 
-➡️ Full detail: **[05 · Kotlin Idioms](07-kotlin-idioms.md)**.
+➡️ Full detail: **[07 · Kotlin Idioms](07-kotlin-idioms.md)**.
 
 ---
 

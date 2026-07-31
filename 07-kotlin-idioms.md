@@ -21,7 +21,10 @@
 ## object and companion object
 
 Kotlin builds the Singleton into the language. No double‑checked locking needed —
-the compiler guarantees a single, thread‑safe, lazily‑initialised instance.
+the compiler guarantees a single, thread‑safe instance, created on first access via
+JVM class‑initialisation. *(That's "lazy" in the sense of deferred, but it is not the
+same machinery as `by lazy`: the whole object initialises at once the first time it's
+touched.)*
 
 ```kotlin
 // Singleton — one instance, thread-safe, lazy. That's it.
@@ -40,7 +43,7 @@ class User private constructor(val name: String) {
 val u = User.create("  Sam ")
 ```
 
-> **Replaces:** Singleton, Factory Method (static factory).
+> **Replaces:** Singleton, Simple/static Factory.
 > ⚠️ Don't store a `Context`/`Activity` in a top‑level `object` — it lives for the
 > whole process and **leaks**. Use `applicationContext` or DI‑scoped singletons.
 
@@ -73,6 +76,12 @@ class LoggingRepository(private val delegate: Repository) : Repository by delega
 
 > **Replaces:** Decorator, Proxy, and the "wrapper" boilerplate. This is one of
 > Kotlin's most underused superpowers.
+>
+> ⚠️ **The delegate can't see your overrides.** If `RealRepository.load()` internally
+> called `save()`, that call resolves **inside `RealRepository`** — it does *not*
+> dispatch to `LoggingRepository.save()`. Delegation has no "open recursion": your
+> overrides are visible only to *callers* of the outer class. Also note `by` works
+> for **interfaces only** — you cannot delegate to a superclass.
 
 📚 <https://kotlinlang.org/docs/delegation.html>
 
@@ -149,6 +158,11 @@ A `sealed` hierarchy is a closed set of types the compiler knows exhaustively. W
 `when`, you get **exhaustiveness checking** — add a subtype and every `when` that
 forgets it fails to compile.
 
+> 📍 **Where subtypes may live:** since **Kotlin 1.5**, direct subclasses of a sealed
+> class or interface can be in **any file in the same package and compilation
+> module** — the old "same file" rule is gone. Across modules the hierarchy is still
+> closed, which is what makes exhaustiveness safe.
+
 ```kotlin
 // UI state (State pattern) — one of a fixed set:
 sealed interface UiState {
@@ -214,6 +228,11 @@ Which scope function?
 | `with` | `this` | lambda result | group calls on one object |
 
 > **Replaces:** Builder (for most cases — with named/default args), fluent config.
+>
+> 💡 **Writing your own nested DSL? Use `@DslMarker`.** Annotate the receiver classes
+> with a `@DslMarker` annotation and the compiler stops an inner block from silently
+> calling the *outer* builder's methods — the mistake that makes hand‑rolled DSLs
+> mysteriously misbehave. Compose's and Gradle's DSLs rely on this.
 
 📚 Scope functions: <https://kotlinlang.org/docs/scope-functions.html> ·
 Type‑safe builders: <https://kotlinlang.org/docs/type-safe-builders.html>
@@ -236,6 +255,15 @@ val searched = base.copy(query = "kotlin")      // no mutation, no builder
 
 > **Replaces:** Prototype (`copy()`), Builder (with default args), manual value
 > objects. Immutable `data class` + `copy()` is the foundation of predictable state.
+>
+> ⚠️ **`copy()` is a *shallow* copy** — it duplicates references, not the objects
+> behind them. If `Filter` held a `val tags: MutableList<String>`, `base` and
+> `nextPage` would share the **same list**. Keep nested types immutable (`List`, not
+> `MutableList`) or copy them yourself.
+>
+> ⚠️ Also note `equals`/`hashCode`/`copy`/`componentN` are generated from the
+> **primary‑constructor properties only** — a property declared in the body is
+> ignored by all of them.
 
 📚 <https://kotlinlang.org/docs/data-classes.html>
 
@@ -262,6 +290,18 @@ fun UserDto.toDomain() = User(id, name.trim())
 
 > **Replaces:** *stateless* Decorator/Adapter helpers, utility classes. (You can't
 > add real per‑instance state — for that, use delegation or a wrapper.)
+>
+> ⚠️ **Extensions are resolved statically.** Which function runs is decided by the
+> variable's **declared type**, not the object's runtime type — so extensions never
+> participate in polymorphism and can never be overridden:
+> ```kotlin
+> open class A ; class B : A()
+> fun A.name() = "A"
+> fun B.name() = "B"
+> val x: A = B()
+> x.name()      // "A" — the declared type wins, not the runtime type
+> ```
+> If you need behaviour that varies by runtime type, use a real member or interface.
 
 📚 <https://kotlinlang.org/docs/extensions.html>
 
@@ -272,7 +312,7 @@ fun UserDto.toDomain() = User(id, name.trim())
 | You reach for… (Kotlin) | …instead of writing (GoF/pattern) |
 |-------------------------|-----------------------------------|
 | `object Foo` | Singleton |
-| `companion object { fun create() }` | Factory Method / static factory |
+| `companion object { fun create() }` | Simple / static factory |
 | `class B(a: A) : A by a` | Decorator, Proxy (wrapper) |
 | `by lazy { }` | Virtual Proxy, lazy Singleton |
 | `Delegates.observable` | Observer (single property) |
