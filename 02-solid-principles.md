@@ -583,6 +583,7 @@ editText.doAfterTextChanged { validate(it.toString()) }
    instead of one `ApiService` with 80 endpoints.
 
 **Fat interfaces (the problem) and their *convenience* mitigations:**
+
 6. ⚠️ **`TextWatcher`** (3 methods, usually 1 wanted) → mitigated by KTX
    `doAfterTextChanged { }`.
 7. ⚠️ **`Animator.AnimatorListener`** (4 methods) → **`AnimatorListenerAdapter`**
