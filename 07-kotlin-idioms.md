@@ -114,7 +114,7 @@ Common built‑ins:
 | `Delegates.observable` | Observer (single field) | react to a property change |
 | `Delegates.vetoable` | guarded setter | reject invalid values |
 | `by viewModels()` | Factory + lifecycle | get a Jetpack `ViewModel` |
-| `by remember` (Compose) | Memoization | keep state across recomposition |
+| `remember { ... }` / `var x by remember { mutableStateOf(...) }` (Compose) | Memoization | keep state across recomposition |
 
 > ⚠️ `by lazy` defaults to `LazyThreadSafetyMode.SYNCHRONIZED`. Use
 > `lazy(LazyThreadSafetyMode.NONE) { }` only when access is single‑threaded.

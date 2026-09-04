@@ -199,7 +199,7 @@ counter.subscribe(value -> textView.setText(String.valueOf(value)));
 ```
 
 ⚠️ **The leak:** an anonymous inner class / lambda capturing `this` (your Activity)
-keeps the Activity alive as long as the `Counter` holds it. Kotlin's `LiveData` and
+keeps the Activity alive as long as the `Counter` holds it. Jetpack's `LiveData` and
 `repeatOnLifecycle` exist precisely to automate this unsubscribe.
 
 > **Kotlin equivalent:** `LiveData`, `StateFlow`, or `fun interface Observer` +

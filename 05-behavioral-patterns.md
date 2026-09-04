@@ -437,8 +437,11 @@ behavior as its internal state transitions (states can trigger transitions).
 ### Kotlin shortcut — a lambda **is** a strategy
 
 ```kotlin
-class DataProcessor(private val sort: (List<Int>) -> List<Int>)
-DataProcessor { it.sorted() }
+class DataProcessor(private val sort: (List<Int>) -> List<Int>) {
+    fun process(data: List<Int>) = sort(data)
+}
+
+println(DataProcessor { it.sorted() }.process(listOf(3, 1, 2)))
 ```
 
 ### 📚 Learn more
@@ -523,7 +526,7 @@ class Player {
 | Android API | **Context** (has a state) | **The states** | What changes with state |
 |---|---|---|---|
 | Your UI | ViewModel's `StateFlow` | `sealed interface UiState`: `Loading`/`Success`/`Error` | what the screen renders |
-| `WorkManager` | a `WorkRequest` | `ENQUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `BLOCKED`, `CANCELLED` | whether it can run/retry |
+| `WorkManager` | a `WorkInfo` | `ENQUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `BLOCKED`, `CANCELLED` | whether it can run/retry |
 | Drawables | a `View` | `StateListDrawable` + `android:state_pressed` etc. | which drawable is painted |
 | Bottom sheets | `BottomSheetBehavior` | `COLLAPSED`, `EXPANDED`, `HIDDEN`, `DRAGGING` | gesture handling and height |
 | Lifecycle | `Lifecycle` | `INITIALIZED`→`CREATED`→`STARTED`→`RESUMED`→`DESTROYED` | which callbacks are safe |
@@ -643,7 +646,7 @@ non‑terminal state — `ENQUEUED`, `RUNNING` or `BLOCKED` — not just `ENQUEU
 1. **`Lifecycle.State`** (`CREATED`, `STARTED`, `RESUMED`…) drives behavior.
 2. **`StateListDrawable`** — different drawable per view state (pressed/focused).
 3. **UI state modeled as a `sealed class`** (`Loading`/`Success`/`Error`) in MVVM/MVI.
-4. **`WorkManager` `WorkInfo.State`** (ENQUEUED, RUNNING, SUCCEEDED, FAILED).
+4. **`WorkManager` `WorkInfo.State`** (ENQUEUED, RUNNING, SUCCEEDED, FAILED, BLOCKED, CANCELLED).
 5. **`MotionLayout`** transitions between constraint states.
 6. **`MediaPlayer` playback states** (Idle, Prepared, Started, Paused, Stopped).
 7. **`BottomSheetBehavior` states** (COLLAPSED, EXPANDED, HIDDEN).
@@ -1721,7 +1724,7 @@ editing any of the data classes.* The trade‑off: adding a new **type** means e
 
 | Tool | **Element** (visited types) | **Visitor** | What it computes |
 |---|---|---|---|
-| KSP / annotation processing | `KSClassDeclaration`, `KSFunction*` | `KSVisitor` | generated code (Room, Hilt, Moshi) |
+| KSP / annotation processing | `KSClassDeclaration`, `KSFunctionDeclaration` | `KSVisitor` | generated code (Room, Hilt, Moshi) |
 | KAPT / `javax.lang.model` | `Element`, `TypeMirror` | `ElementVisitor`, `TypeVisitor` | generated code |
 | Android Lint | UAST/PSI nodes | `UElementHandler` | lint warnings |
 | Gradle/AGP transforms | bytecode | ASM `ClassVisitor`, `MethodVisitor` | instrumented classes |
@@ -2001,8 +2004,8 @@ analytics.track("open")   // always safe — never NPEs, never `?.`
 | Analytics in debug builds | `Analytics` | `FirebaseAnalytics` | `object NoOpAnalytics` |
 | Logging | Timber | a planted `DebugTree` | **no trees planted** → calls no‑op |
 | Empty lists | `List<T>` | a populated list | `emptyList()` |
-| Disabling animation | `ItemAnimator` | `DefaultItemAnimator` | `null`/no‑op animator |
-| Callbacks you must supply | `TextWatcher` | your real logic | empty overrides / `SimpleTextWatcher` |
+| Disabling animation | `ItemAnimator` | `DefaultItemAnimator` | a custom no‑op animator |
+| Callbacks you must supply | `TextWatcher` | your real logic | empty overrides / your own no‑op `TextWatcher` |
 | Compose events | `() -> Unit` | your handler | `{}` (an empty lambda) |
 | DI variants | any interface | prod binding | a `NoOp*` binding in debug/test |
 
@@ -2029,11 +2032,11 @@ analytics.track("open")   // always safe — never NPEs, never `?.`
 ### 📱 In Android / libraries
 1. ✅ **`View.OnClickListener` set to a no‑op** / empty callbacks.
 2. ✅ **`RecyclerView.Adapter` `EMPTY`‑style adapters** for empty states.
-3. ✅ **No‑op `TextWatcher`** base (`SimpleTextWatcher`) with empty overrides.
+3. ✅ **No‑op `TextWatcher`** base with empty overrides.
 4. ✅ **Timber with no planted trees** — logging calls safely do nothing.
 5. ✅ **`Collections.emptyList()` / `emptyMap()`** — safe empty stand‑ins.
 6. ≈ **Kotlin `?.` + no‑op lambdas `{}`** — the idiomatic equivalent.
-7. ✅ **`Interpolator`/`ItemAnimator` no‑op implementations** to disable animation.
+7. ✅ **`ItemAnimator` no‑op implementations** to disable animations.
 8. ✅ **Dagger/Hilt binding a `NoOp*` implementation** in debug/test variants.
 
 ### 📚 Learn more
@@ -2046,4 +2049,3 @@ analytics.track("open")   // always safe — never NPEs, never `?.`
 | ← Prev | Home | Next → |
 |--------|------|--------|
 | [04 · Structural](04-structural-patterns.md) | [README](README.md) | [06 · Architectural](06-architectural-patterns.md) |
-

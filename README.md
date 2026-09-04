@@ -178,8 +178,14 @@ Each of the 35 patterns follows the same layout, so you can compare them easily:
 - **When to use / avoid**, **pros & cons**, tagged Android examples, the **Kotlin
   shortcut**, and a **📚 Learn more** link.
 
-**83 diagrams** in total — class diagrams, flowcharts, sequence diagrams and state
+**87 diagrams** in total — class diagrams, flowcharts, sequence diagrams and state
 machines.
+
+---
+
+## 📄 License
+
+This project is licensed under the [MIT License](LICENSE).
 
 ---
 

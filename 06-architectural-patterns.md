@@ -37,7 +37,8 @@ Architectural patterns split responsibilities into layers. The common vocabulary
 - **A middle layer** — Controller / Presenter / ViewModel — connects the two.
 
 > **Google's official recommendation** is **MVVM + a Repository**, organized into
-> **UI / Domain / Data layers**. Start there.
+> **UI / Data layers** with an **optional Domain layer** when business logic is
+> reused or complex. Start there.
 > <https://developer.android.com/topic/architecture>
 
 ---
@@ -213,7 +214,8 @@ class UserPresenter(
 }
 
 class UserActivity : AppCompatActivity(), UserView {
-    private val presenter by lazy { UserPresenter(this, UserRepository(), lifecycleScope) }
+    private val repo: UserRepository = TODO("Provide a concrete implementation via DI")
+    private val presenter by lazy { UserPresenter(this, repo, lifecycleScope) }
     override fun showLoading() { /* progressBar.isVisible = true */ }
     override fun showUsers(users: List<User>) { /* adapter.submit(users) */ }
     override fun showError(e: Throwable) { /* show a snackbar */ }
@@ -368,7 +370,8 @@ data class UsersUiState(
     val error: String? = null,
 )
 
-class UsersViewModel(
+@HiltViewModel
+class UsersViewModel @Inject constructor(
     private val repo: UserRepository,
 ) : ViewModel() {
 
@@ -386,6 +389,7 @@ class UsersViewModel(
 }
 
 // View (Activity/Fragment) — just observes and renders:
+@AndroidEntryPoint
 class UsersFragment : Fragment() {
     private val viewModel: UsersViewModel by viewModels()
 
@@ -405,7 +409,7 @@ class UsersFragment : Fragment() {
 
 ```kotlin
 @Composable
-fun UsersScreen(viewModel: UsersViewModel = viewModel()) {
+fun UsersScreen(viewModel: UsersViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     when {
         state.loading -> CircularProgressIndicator()
@@ -777,7 +781,8 @@ a Facade over your data sources, and the backbone of the **Data layer**.
 classDiagram
     class UserRepository {
         <<interface>>
-        +getUsers() Flow~List~User~~
+        +observeUsers() Flow~List~User~~
+        +refresh() void
     }
     class UserRepositoryImpl
     class RemoteDataSource {
@@ -1347,9 +1352,9 @@ flowchart TD
     G[Legacy View-based code] --> H[MVP if already there; migrate to MVVM]
 ```
 
-**TL;DR for 90% of apps:** **MVVM + Repository**, split into **UI / Domain / Data**
-layers, wired with **Hilt**, using **StateFlow/Compose**. Add **Use Cases** and go
-full **Clean Architecture / MVI** only when complexity demands it.
+**TL;DR for 90% of apps:** **MVVM + Repository**, split into **UI / Data** layers,
+wired with **Hilt**, using **StateFlow/Compose**. Add an optional **Domain** layer,
+**Use Cases**, and full **Clean Architecture / MVI** only when complexity demands it.
 
 ### 📚 Learn more
 - Official architecture guide (read this): <https://developer.android.com/topic/architecture>

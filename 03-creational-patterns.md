@@ -29,9 +29,9 @@ dealing with the same single government — not a fresh copy each time.
 ```mermaid
 classDiagram
     class Singleton {
-        -instance Singleton$
+        -instance$ Singleton
         -Singleton()
-        +getInstance() Singleton$
+        +getInstance()$ Singleton
         +doWork() void
     }
     Singleton --> Singleton : holds the one instance
@@ -134,7 +134,7 @@ Android app keeps exactly one:
 classDiagram
     class AppDatabase {
         <<abstract>>
-        -INSTANCE AppDatabase$
+        -INSTANCE$ AppDatabase
         -AppDatabase()
         +getInstance(Context)$ AppDatabase
         +userDao() UserDao
@@ -786,7 +786,8 @@ assembles your exact burger.
 
 ```kotlin
 // 😱 Which boolean is which? What do I pass if I only want a title?
-Notification(context, "Title", null, true, false, 0, null, true, false)
+// Hypothetical all-args constructor call:
+// NotificationSpec("Title", null, true, false, 0, null, true, false)
 ```
 
 ### UML
@@ -916,8 +917,9 @@ NotificationManagerCompat.from(context).notify(1, notification)
 
 **Imagine the alternative** — this is what Builder saves you from:
 ```kotlin
-Notification(context, CHANNEL_ID, icon, "New message", "Tap to read",
-             null, true, 0, false, PRIORITY_HIGH, null, false, ...)  // 😱
+// Hypothetical telescoping constructor:
+// NotificationSpec("New message", "Tap to read", icon,
+//                  null, true, 0, false, PRIORITY_HIGH, null, false, ...)  // 😱
 ```
 
 ### 🔍 How Android really does it — `Retrofit.Builder` / `OkHttpClient.Builder`
@@ -1162,7 +1164,9 @@ decaf beans (a test double) without changing the barista.
 ```kotlin
 // ❌ Tight coupling: ViewModel builds its own Retrofit + Repository.
 class UserViewModel {
-    private val repo = UserRepository(Retrofit.Builder().baseUrl("…").build())
+    private val repo = UserRepository(
+        Retrofit.Builder().baseUrl("https://api.example.com/").build()
+    )
     // Impossible to test with a fake repo. Impossible to reuse.
 }
 ```

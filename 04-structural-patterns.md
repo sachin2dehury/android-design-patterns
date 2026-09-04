@@ -750,7 +750,7 @@ layers — that's Decorator.
 
 | Android API | **Component** (shared interface) | **Concrete** (the core) | **Decorator** (wraps + adds) | What it adds |
 |---|---|---|---|---|
-| `ContextWrapper` | `Context` | `ContextImpl` | `ContextWrapper` → `ContextThemeWrapper` | theming, then lifecycle |
+| `ContextWrapper` | `Context` | `ContextImpl` | `ContextWrapper` → `ContextThemeWrapper` → `Activity` | theming, then lifecycle |
 | Buffered I/O | `InputStream` | `FileInputStream` | `BufferedInputStream` | in‑memory buffering |
 | Compression | `InputStream` | any stream | `GZIPInputStream` | decompression |
 | Encryption | `InputStream` | any stream | `CipherInputStream` | decryption |
@@ -917,12 +917,13 @@ classDiagram
 ```
 
 **What that one line actually triggers:**
-1. `Glide.with(context)` obtains a `RequestManager` and **registers it with the
-   lifecycle** right away, so the request is cancelled automatically if the screen
-   dies.
+1. `Glide.with(context)` obtains a `RequestManager`; **if that context resolves to an
+   Activity/Fragment scope**, Glide ties requests to that lifecycle so they pause /
+   clear automatically if the screen dies. (With the application context, there's no
+   screen lifecycle to bind to.)
 2. Check the **active resources / memory cache** — hit? show instantly, done.
-3. Check the **disk cache** (which holds both decoded resources and original source
-   data) — hit? decode and show.
+3. Check the **disk cache** (which can hold decoded resources and/or original source
+   data, depending on the disk cache strategy) — hit? decode and show.
 4. Otherwise **fetch the source** on a background thread — usually HTTP, but it could
    be a file, a content URI, or an asset.
 5. **Decode and resize** to fit the target `ImageView`, then display it.
@@ -969,7 +970,7 @@ Same idea, smaller scale: **one clean call in front of messy conditional logic.*
 
 | Android API | **Facade** (the one door) | **Subsystem it hides** | What you'd write without it |
 |---|---|---|---|
-| Glide / Coil | `Glide.with().load().into()` | HTTP fetch, memory + disk cache, decode, resize, lifecycle | ~100 lines and a leak |
+| Glide / Coil | `Glide.with().load().into()` | HTTP fetch, memory + disk cache, decode, resize, lifecycle-aware request cleanup | ~100 lines and a leak |
 | Retrofit | your `interface UserApi` | OkHttp, serialization, request building, error mapping | manual `HttpURLConnection` + JSON parsing |
 | Room | your `@Dao` | SQLite, cursors, statement compilation, object mapping | `rawQuery` + `while (cursor.moveToNext())` |
 | `ContextCompat` | `getColor()`, `getDrawable()` | per‑API‑level branching | `if (SDK_INT >= …) … else …` everywhere |
@@ -986,7 +987,7 @@ existing interface instead of inventing one, it's an Adapter.)
    a clean interface. *(It exposes **both** sync `execute()` and async `enqueue()`/
    `suspend` — so it doesn't universally "hide" threading; you choose.)*
 2. ✅ **Glide / Picasso / Coil** — `Glide.with(ctx).load(url).into(iv)` hides
-   decoding, caching, threading, and lifecycle behind one call.
+   decoding, caching, threading, and lifecycle-aware request cleanup behind one call.
 3. ✅ **Room** — a DAO hides SQLite cursors, statement compilation, and mapping.
    *(It does **not** hide threading: synchronous DAO calls run on the caller's
    thread, and Room **rejects main‑thread** access by default — you opt into

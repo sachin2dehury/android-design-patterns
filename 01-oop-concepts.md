@@ -336,7 +336,7 @@ abstraction paying off.
    what your class is.
 8. ✅ **`Animator`** (abstract) → `ValueAnimator`, `ObjectAnimator`, `AnimatorSet`.
 9. ✅ **`InputStream`/`OutputStream`** — abstract I/O over files, network, memory.
-10. ✅ **`WorkManager`** — abstracts `JobScheduler` vs `AlarmManager` per API level.
+10. ✅ **`WorkManager`** — abstracts the underlying scheduler details for you.
 
 ### 🧩 How each Android example maps onto abstraction
 
@@ -376,7 +376,7 @@ fetching. The dog doesn't re‑define breathing — it **inherits** it.
 ```mermaid
 classDiagram
     class Animal {
-        #name String
+        #String name
         +eat() void
         +makeSound() void
     }
@@ -459,11 +459,11 @@ override fun onCreate(savedInstanceState: Bundle?) {
    inheritance in all Android code.
 2. ✅ **`AppCompatActivity` → `FragmentActivity` → `ComponentActivity` → `Activity`**
    — a real framework hierarchy you extend the bottom of.
-3. ✅ **Custom views** — `class CircleView : View(context)`, overriding `onDraw`,
+3. ✅ **Custom views** — `class CircleView(context: Context) : View(context)`, overriding `onDraw`,
    `onMeasure`.
 4. ✅ **`class MyApp : Application()`** — override `onCreate` for app‑wide setup.
-5. ✅ **`RecyclerView.ViewHolder` subclasses** — `class UserVH : ViewHolder(itemView)`.
-6. ✅ **`class MyVM : ViewModel()`**, `class MyWorker : CoroutineWorker(...)`.
+5. ✅ **`RecyclerView.ViewHolder` subclasses** — `class UserVH(itemView: View) : RecyclerView.ViewHolder(itemView)`.
+6. ✅ **`class MyVM : ViewModel()`**, `class MyWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params)`.
 7. ✅ **`AppCompatTextView` → `TextView` → `View`** — the widget hierarchy.
 8. ✅ **`ViewGroup : View`** — a container *is a* view (also Composite).
 9. ✅ **`RuntimeException : Exception : Throwable`** — the exception hierarchy.
@@ -477,11 +477,11 @@ override fun onCreate(savedInstanceState: Bundle?) {
 |---|---|---|---|
 | `class MainActivity : AppCompatActivity()` | `AppCompatActivity` | lifecycle, window, theming, `setContentView`, Activity Result APIs | `onCreate()` |
 | the AppCompat chain | `AppCompatActivity` → `FragmentActivity` → `androidx.activity.ComponentActivity` → `androidx.core.app.ComponentActivity` → `android.app.Activity` | each layer adds one concern: compat theming, then a fragment host, then ViewModel/result/back plumbing, then core lifecycle | you subclass only the **most‑derived** one |
-| `class CircleView : View(context)` | `View` | the measure → layout → draw pipeline, touch dispatch, attribute parsing | `onDraw()`, `onMeasure()` |
+| `class CircleView(context: Context) : View(context)` | `View` | the measure → layout → draw pipeline, touch dispatch, attribute parsing | `onDraw()`, `onMeasure()` |
 | `class MyApp : Application()` | `Application` | the process‑wide `Context` and lifecycle‑callback registry | `onCreate()` |
-| `class UserVH : RecyclerView.ViewHolder(v)` | `ViewHolder` | `itemView` plus the position bookkeeping the recycler relies on | you *add* view references and your own `bind()` |
+| `class UserVH(itemView: View) : RecyclerView.ViewHolder(itemView)` | `ViewHolder` | `itemView` plus the position bookkeeping the recycler relies on | you *add* view references and your own `bind()` |
 | `class MyVM : ViewModel()` | `ViewModel` | `viewModelScope`, plus the clearing hook | `onCleared()` — *note it survives configuration changes only when you obtain it through `ViewModelProvider` / `by viewModels()`, which retains it in a `ViewModelStoreOwner`. Constructing one with `MyVM()` gets you none of that.* |
-| `class SyncWorker : CoroutineWorker(...)` | `CoroutineWorker` | input params, coroutine context, result plumbing | `doWork()` |
+| `class SyncWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params)` | `CoroutineWorker` | input params, coroutine context, result plumbing | `doWork()` |
 | `AppCompatTextView → TextView → View` | `TextView` | text layout, spans, input handling | AppCompat layers on backported tinting/theming |
 | `ViewGroup : View` | `View` | everything a view can do | `onLayout()` (abstract) plus child management |
 | `RuntimeException : Exception : Throwable` | `Throwable` | message, cause, stack trace | usually nothing — you extend it purely to name a failure |
