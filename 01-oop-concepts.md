@@ -1,10 +1,10 @@
 # 01 · OOP Concepts — The Foundation
 
-> **Every design pattern in this guide is built from these ideas.** If patterns feel
-> like magic, it's usually because one of these four pillars isn't solid yet. This
-> chapter fixes that — in plain language, with Android examples you already use.
+> **Object-Oriented Programming on Android is not about textbook animals barking — it is how you control who is allowed to touch your screen's state, swap a slow database for an instant in-memory fake in tests, and survive when the OS destroys your `Activity` on screen rotation.**
+> Every design pattern in this guide is built from four OOP pillars (`Encapsulation`, `Abstraction`, `Inheritance`, `Polymorphism`) plus `Composition`. Once you see how they work in memory — what a class blueprint is versus a live heap instance, and how an interface contract decouples two objects — every pattern in Chapters 03–07 stops looking like magic and becomes obvious.
 
 **In this chapter:**
+[Plain-English Jargon Translator](#plain-english-jargon-translator) ·
 [What is OOP?](#what-is-oop) ·
 [Class vs Object](#class-vs-object) ·
 [1. Encapsulation](#1-encapsulation) ·
@@ -16,6 +16,28 @@
 [Interface vs Abstract Class](#interface-vs-abstract-class) ·
 [Coupling & Cohesion](#coupling--cohesion) ·
 [Kotlin specifics](#kotlin-specifics-you-must-know)
+
+---
+
+## Plain-English Jargon Translator
+
+Before we look at code, let's translate the core vocabulary that trips beginners up when reading OOP and Android documentation:
+
+| Term | Plain-English meaning | What it looks like on Android |
+|---|---|---|
+| **Instance (Object)** | A real, live copy of a class sitting in your phone's RAM right now, with its own field values. | `val alice = User("Alice", 30)` creates one `User` instance in memory. |
+| **Reference** | A pointer (memory address) stored in a variable that tells the runtime *where* an instance lives in RAM. | When you write `val sameAlice = alice`, both variables hold a reference to the exact same `User` instance. |
+| **Lifecycle** | The sequence of states an object passes through from creation (`onCreate`) to destruction (`onDestroy` / `onCleared`). | An `Activity` has a short UI lifecycle tied to the screen; a `ViewModel` has a longer lifecycle that survives rotation. |
+| **Configuration change** | A device state change (screen rotation, dark mode toggle, foldable posture change, locale switch) where Android destroys and recreates your `Activity` instance. | Rotating the phone kills `MainActivity@4f2a` and creates a brand-new `MainActivity@9c1b`. |
+| **Contract / Interface** | A promise of *what* methods exist (names, inputs, outputs) with zero commitment to *how* they are implemented inside. | `interface UserStorage` promises `save(user)` and `load(id)`. |
+| **Abstraction** | Hiding complex implementation details behind a simple contract so callers only care about *what* happens, not *how*. | Calling `drawable.draw(canvas)` without knowing whether it paints a PNG bitmap, an SVG vector, or a solid color. |
+| **Coupling** | How tightly two classes depend on each other's concrete details. Low coupling means you can replace one without rewriting the other. | Injecting `UserRepository` (interface) gives low coupling; calling `Retrofit.Builder()` inside `ViewModel` creates high coupling. |
+| **Cohesion** | How strongly everything inside a single class belongs together. High cohesion means one focused purpose; low cohesion means a grab-bag of unrelated methods. | `EmailValidator` has high cohesion; `CommonUtils` with 40 unrelated helpers has low cohesion. |
+| **Boilerplate** | Repetitive setup code required by a language or framework that adds noise without adding business value. | Manual getter/setter methods in Java, or empty callback methods in `TextWatcher`. |
+| **Thread-safe** | Guaranteed to behave correctly even when multiple threads read and write the object at the same time. | Updating UI state via `MutableStateFlow.update { ... }` is thread-safe across background coroutine dispatchers. |
+| **Callback** | An object or lambda you register with another component so it can notify you later when an event finishes or a button is tapped. | `view.setOnClickListener { ... }` registers a click callback with the `View`. |
+
+> 🧠 **Reframe:** Keep one question in mind throughout this chapter: *When requirements change next month, how many files am I forced to edit?* Every OOP principle below exists to shrink that number toward **one**.
 
 ---
 
@@ -47,6 +69,8 @@ flowchart TD
 > **Encapsulation** hides the *data*. **Abstraction** hides the *complexity*.
 > **Inheritance** reuses the *code*. **Polymorphism** varies the *behaviour*.
 
+> **Curiosity bridge:** Before we can use any of the four pillars, we have to clear up the single most common beginner confusion in OOP: what is the difference between the `class` you write in Android Studio and the `object` that lives in the phone's RAM?
+
 ---
 
 ## Class vs Object
@@ -56,7 +80,7 @@ Beginners mix these up constantly, so let's nail it first.
 | | **Class** | **Object (instance)** |
 |--|-----------|------------------------|
 | What | A **blueprint** / template | A **real thing** built from it |
-| Exists | At compile time | At runtime, in memory |
+| Exists | Defined in source code (loaded once as a `Class` metadata object at runtime) | At runtime, in memory |
 | Count | One definition | Many instances |
 | Analogy | House **blueprint** | The actual **houses** built |
 
@@ -89,6 +113,20 @@ println(bob.age)        // 25 — bob is unaffected
 **The test for any row:** the class is what you can `import`; the object is what has an
 address in memory and its own state.
 
+### 🔍 Step-by-step dry run: what happens in memory (`Class` vs `Object`)
+
+Let's trace the `User` snippet above — plus what happens to an Android `Activity` when the user rotates their screen — step by step in RAM:
+
+| Step | Code / System Action | Stack References | Heap Instances (in RAM) | Why this matters on Android |
+|---:|---|---|---|---|
+| 0 | App compiles `class User(val name: String, var age: Int)` | *(none yet)* | *(0 instances)* | A `class` definition takes zero per-user memory until instantiated. |
+| 1 | `val alice = User("Alice", 30)` | `alice` → `@101` | `@101`: `User(name="Alice", age=30)` | Constructor allocates heap block `@101` and initializes its fields. |
+| 2 | `val bob = User("Bob", 25)` | `alice` → `@101`<br>`bob` → `@202` | `@101`: `User(name="Alice", age=30)`<br>`@202`: `User(name="Bob", age=25)` | Two independent objects built from one class blueprint. |
+| 3 | `alice.age = 31` | `alice` → `@101`<br>`bob` → `@202` | `@101`: `User(name="Alice", age=31)`<br>`@202`: `User(name="Bob", age=25)` | Mutating `@101` leaves `@202` untouched (`bob.age` is still `25`). |
+| 4 | User rotates phone while viewing `MainActivity` | System drops `@4f2a`, creates `@9c1b` | Old `MainActivity@4f2a` destroyed; new `MainActivity@9c1b` allocated | The `MainActivity` **class** stays the same, but the **instance** is brand-new — any plain field on `@4f2a` is lost unless held in a `ViewModel` or `SavedStateHandle`. |
+
+> **Curiosity bridge:** Now that we can see live objects sitting in memory with their own fields (`age`, `balance`), what stops any random screen in your app from reaching into an object and setting `balance = -5000`? That brings us to the first pillar: **Encapsulation**.
+
 ---
 
 ## 1. Encapsulation
@@ -100,6 +138,10 @@ address in memory and its own state.
 An **ATM.** You press buttons and get cash. You can't reach inside and grab the
 money directly, or set your balance to ₹1,00,000. The machine **protects its
 internal state** and only allows valid operations.
+
+### Why it was designed this way (forcing constraint & invariant)
+- **The forcing constraint:** In a multi-screen Android app, if an object's fields are `public var`, any caller can write invalid values (`balance = -5000`) or mutate state without triggering required side effects (like redrawing a `View` or emitting a new `StateFlow` value).
+- **The invariant:** **Encapsulation enforces domain validation invariants at a single guarded gate (`init`, method, or setter) so the object's validity rules (`balanceMinor >= 0`) hold true before and after every call.** *(Note: encapsulation alone is a single-threaded validity gate — for multi-threaded or concurrent coroutine access, you also pair that gate with `@Synchronized`, a coroutine `Mutex`, or `AtomicLong`.)*
 
 ### The problem it fixes
 
@@ -146,6 +188,18 @@ acc.deposit(5_000)              // ✅ the only legal path in
 > (a constructor is a way in!), and **never use `Double` for money** — use `Long`
 > minor units or `BigDecimal`.
 
+### 🔍 Step-by-step dry run: `BankAccount` state trace
+
+Watch how the invariant (`balanceMinor >= 0`) is protected across valid and invalid calls:
+
+| Step | Operation Called | Guard Check Inside `BankAccount` | `balanceMinor` State | Outcome / Verdict | Why the invariant holds |
+|---:|---|---|---|---|---|
+| 0 | `val acc = BankAccount(10_000)` | `init`: `require(10_000 >= 0)` passes | `10_000` (₹100.00) | Instance created | Constructor validates initial state before returning. |
+| 1 | `acc.balanceMinor = -5_000` | Compiler checks visibility of setter (`private set`) | `10_000` (unchanged) | ❌ **Compile error** | Illegal direct write is caught before the app can even build. |
+| 2 | `acc.deposit(5_000)` | `require(5_000 > 0)` passes | `15_000` (₹150.00) | ✅ Deposit succeeds | State advances only after positive-amount check succeeds. |
+| 3 | `acc.withdraw(20_000)` | `20_000 > balanceMinor (15_000)` triggers guard | `15_000` (unchanged) | Returns `false` | Overdraft rejected; `balanceMinor` never drops below `0`. |
+| 4 | `acc.withdraw(4_000)` | `4_000 > 0 && 4_000 <= 15_000` passes | `11_000` (₹110.00) | Returns `true` | Valid withdrawal updates state through the single validated gate. |
+
 ### How you do it
 - Make fields **`private`** (or `private set`).
 - Expose **public methods/properties** that validate before changing state.
@@ -156,8 +210,10 @@ class Temperature {
     var celsius: Double = 0.0
         set(value) {
             // REJECT invalid input — don't silently "fix" it.
-            // Silently clamping hides caller bugs; `isFinite()` also rules out NaN,
-            // which would otherwise slip past any range check (NaN comparisons are false).
+            // Every ordered comparison (<, >, <=, >=) with NaN evaluates to false,
+            // so `require(value >= ABSOLUTE_ZERO)` already rejects NaN, whereas a
+            // negated guard `if (value < ABSOLUTE_ZERO) throw ...` would let NaN slip
+            // through! Checking `value.isFinite()` up front also blocks +Infinity/-Infinity.
             require(value.isFinite()) { "Temperature must be a finite number" }
             require(value >= ABSOLUTE_ZERO) { "Below absolute zero: $value" }
             field = value
@@ -170,10 +226,15 @@ class Temperature {
 }
 ```
 
-> ⚠️ **Clamp vs reject.** `coerceIn()` is fine when clamping is genuinely the desired
-> behaviour (e.g. a UI progress bar). For *validation*, prefer `require()` — silently
-> changing a caller's value hides bugs. And remember **`NaN` passes every range
-> comparison**, so check `isFinite()` explicitly.
+> ⚠️ **Clamp vs reject (and the `NaN` trap).** `coerceIn()` is fine when clamping is
+> genuinely the desired behaviour (e.g. a UI progress bar). For *validation*, prefer
+> `require()` — silently changing a caller's value hides bugs. And watch out for IEEE-754
+> floating-point rules: **every ordered comparison (`<`, `>`, `<=`, `>=`) with `NaN`
+> evaluates to `false`**. That means `require(value >= -273.15)` already rejects `NaN`
+> (`NaN >= -273.15` is `false`), whereas a negated guard `if (value < -273.15) throw ...`
+> evaluates to `false` and lets `NaN` slip right through! Pairing `require(value.isFinite())`
+> with `require(value >= ABSOLUTE_ZERO)` makes the intent explicit and additionally blocks
+> `+Infinity` and `-Infinity`.
 
 ### 👍 Pros / 👎 Cons
 | 👍 Pros | 👎 Cons |
@@ -252,6 +313,8 @@ The arrow that *doesn't exist* is the point: the UI has **no path** to `_uiState
 - Kotlin visibility modifiers: <https://kotlinlang.org/docs/visibility-modifiers.html>
 - Kotlin properties & backing fields: <https://kotlinlang.org/docs/properties.html>
 
+> **Curiosity bridge:** Encapsulation protects *one* class's internal fields from being corrupted by outside callers. But what if the class itself talks to a slow SQLite database or HTTP server — how do we hide that complex machinery so callers don't get welded to Room or Retrofit? That brings us to **Abstraction**.
+
 ---
 
 ## 2. Abstraction
@@ -263,6 +326,10 @@ Expose **what** an object does, hide **how** it does it.
 **Driving a car.** You use a steering wheel, pedals, and a gear stick. You have no
 idea how fuel injection, the differential, or the ECU work — and you don't need to.
 The car exposes a *simple interface* over enormous complexity.
+
+### Why it was designed this way (forcing constraint & invariant)
+- **The forcing constraint:** Real Android data sources (Room SQLite databases, Retrofit HTTP clients, DataStore files) require an Android `Context`, disk I/O, or network sockets — none of which exist in a fast local JVM unit test, and any of which you might swap out as your app evolves.
+- **The invariant:** **Callers depend strictly on the contract signature (`interface UserStorage`) and zero implementation details; any implementation that honors the contract can be substituted without changing a single line of caller code.**
 
 ### Encapsulation vs Abstraction (the classic interview trap)
 They're related but different:
@@ -280,6 +347,8 @@ They're related but different:
 ### Kotlin example
 
 ```kotlin
+data class User(val id: String, val name: String)
+
 // ABSTRACTION: callers know WHAT (save/load a user), not HOW (Room? network? file?)
 interface UserStorage {
     suspend fun save(user: User)
@@ -288,7 +357,7 @@ interface UserStorage {
 
 // One HOW:
 class RoomUserStorage(private val dao: UserDao) : UserStorage {
-    override suspend fun save(user: User) = dao.upsert(user.toEntity())
+    override suspend fun save(user: User) { dao.upsert(user.toEntity()) }
     override suspend fun load(id: String) = dao.findById(id)?.toDomain()
 }
 
@@ -305,6 +374,16 @@ class UserRepository(private val storage: UserStorage)
 
 Swapping Room for an in‑memory fake in tests is now a **one‑line change** — that's
 abstraction paying off.
+
+### 🔍 Step-by-step dry run: how `UserRepository` runs in production vs unit tests
+
+Notice how the exact same `UserRepository` bytecode executes in both environments without a single edit:
+
+| Step | Caller Action | What `UserRepository` Sees | In Production (`RoomUserStorage`) | In Unit Test (`InMemoryUserStorage`) | Why the invariant holds |
+|---:|---|---|---|---|---|
+| 1 | Construct repository | `storage: UserStorage` reference | DI wiring (e.g. Hilt — see Chapter 03) passes `RoomUserStorage(userDao)` | Test passes `InMemoryUserStorage()` | Both classes implement `UserStorage`. |
+| 2 | Call `storage.save(User("u1", "Sam"))` | `UserStorage.save(user)` | Maps `User` → `UserEntity` and `@Upsert` executes an `INSERT`, falling back to an `UPDATE` on primary-key conflict, on a background I/O thread | Puts `"u1" to User("u1", "Sam")` into `mutableMapOf` in RAM (`< 1 ms`) | Caller only awaits `suspend fun save()`; storage mechanism is invisible. |
+| 3 | Call `storage.load("u1")` | `UserStorage.load("u1"): User?` | Runs `SELECT * FROM users WHERE id = 'u1'`, maps cursor row to `User` | Looks up `map["u1"]` in RAM and returns `User("u1", "Sam")` | Both return the exact same domain `User` for the same `id`. |
 
 ### Abstract class vs interface — quick rule
 - Need **shared code/state** across subtypes → **abstract class**.
@@ -360,6 +439,8 @@ instantiate), and the **how** can be swapped without editing them.
 - Kotlin interfaces: <https://kotlinlang.org/docs/interfaces.html>
 - Abstract classes: <https://kotlinlang.org/docs/classes.html#abstract-classes>
 
+> **Curiosity bridge:** Interfaces let unrelated classes fulfill the same contract from scratch, but what when ten screens or custom views genuinely share hundreds of lines of existing lifecycle or drawing plumbing? Instead of copy-pasting that base machinery, we reach for **Inheritance**.
+
 ---
 
 ## 3. Inheritance
@@ -370,6 +451,10 @@ A class can **reuse and extend** another class's code — an **"is‑a"** relati
 ### Real‑world analogy
 **A dog is an animal.** Every animal breathes and eats; a dog adds barking and
 fetching. The dog doesn't re‑define breathing — it **inherits** it.
+
+### Why it was designed this way (forcing constraint & invariant)
+- **The forcing constraint:** Android framework components like `Activity` and `View` manage thousands of lines of OS plumbing (window tokens, touch dispatch, measure/layout/draw passes, configuration state saving) that app developers cannot rewrite from scratch for every screen.
+- **The invariant:** **A subclass (`Dog`, `MainActivity`) must be a genuine `"is-a"` specialization of its base class (`Animal`, `AppCompatActivity`) and must preserve all base lifecycle invariants (such as `@CallSuper` setup in `super.onCreate()`).**
 
 ### UML
 
@@ -391,13 +476,15 @@ classDiagram
     Animal <|-- Cat
 ```
 
+> 💡 **UML arrow note:** `Animal <|-- Dog` and `Dog --|> Animal` are the exact same inheritance arrow pointing toward the parent class (`Animal`) from opposite sides.
+
 ### Kotlin example
 
 ⚠️ **Kotlin classes are `final` by default** — you must mark them `open` to allow
 inheritance. (Java is the opposite: open unless `final`.)
 
 ```kotlin
-open class Animal(val name: String) {          // `open` = can be subclassed
+open class Animal(protected val name: String) { // `open` = can be subclassed; `protected` matches `#` in UML
     open fun makeSound() = println("...")      // `open` = can be overridden
     fun eat() = println("$name is eating")     // NOT open — can't be overridden
 }
@@ -435,6 +522,16 @@ override fun onCreate(savedInstanceState: Bundle?) {
 > `Activity.onCreate()` is enforced at runtime with `SuperNotCalledException`). For
 > overrides you fully replace, like `View.onDraw()`, calling `super` may be optional
 > or even wrong. **Read the docs / look for `@CallSuper`.**
+
+### 🔍 Step-by-step dry run: method lookup & `@CallSuper` chain in `Activity.onCreate()`
+
+Here is what actually happens inside Android's `ActivityThread` when the OS launches your `MainActivity` and calls `onCreate(savedInstanceState)`:
+
+| Step | Active Method Frame | Base / Child State Updated | What Happens if `super.onCreate()` is Omitted | Why the invariant holds |
+|---:|---|---|---|---|
+| 1 | `ActivityThread.performLaunchActivity` calls `activity.attach(...)`, then sets `activity.mCalled = false` and invokes `MainActivity.onCreate(savedInstanceState)` | `PhoneWindow` is created in `Activity.attach()` *before* `onCreate()`; `activity.mCalled` is reset to `false` right before entering your override | `activity.mCalled` starts as `false` | `PhoneWindow` exists before `onCreate()`, and the framework arms the `mCalled` guard flag. |
+| 2 | `super.onCreate(savedInstanceState)` walks up `AppCompatActivity` → `FragmentActivity` → `ComponentActivity` → `Activity.onCreate()` | Restores saved state, `FragmentController`, `SavedStateRegistry`, and `Lifecycle`, and `Activity.onCreate()` sets `mCalled = true` | `mCalled` remains `false`; lifecycle/saved-state/Fragment restoration never runs | Base chain initializes lifecycle and state infrastructure and flips `mCalled = true`. |
+| 3 | Control returns to `MainActivity.onCreate()` → runs `setContentView(R.layout.main)`, then `onCreate()` returns to `ActivityThread` | Inflates your XML layout into the `PhoneWindow` attached in Step 1; `ActivityThread` checks `if (!activity.mCalled)` | After `onCreate()` returns, `ActivityThread` sees `!activity.mCalled` and immediately throws `SuperNotCalledException` | Framework verifies the base contract ran before proceeding to `onStart()`. |
 
 ### 🚫 When inheritance goes wrong
 - **Deep hierarchies** (5+ levels) become impossible to reason about.
@@ -492,6 +589,8 @@ If "is‑a" sounds wrong, you wanted composition instead.
 ### 📚 Learn more
 - Kotlin inheritance: <https://kotlinlang.org/docs/inheritance.html>
 
+> **Curiosity bridge:** Once you have several subclasses (`TextView`, `ImageView`, `CircleView`) or interface implementations (`CardPayment`, `UpiPayment`), how does Android's rendering loop call `view.draw(canvas)` on 50 different widgets without a 50-branch `if/else` statement? That magic is **Polymorphism**.
+
 ---
 
 ## 4. Polymorphism
@@ -503,6 +602,10 @@ behind it.
 ### Real‑world analogy
 A **universal remote's "power" button.** Point it at a TV, it turns on the TV; at a
 stereo, the stereo. **One button (interface), many behaviours (implementations).**
+
+### Why it was designed this way (forcing constraint & invariant)
+- **The forcing constraint:** Android's UI renderer (`ViewGroup.dispatchDraw`) was compiled years before you ever wrote your custom `CircleView`. If the framework had to use a giant `when (view)` block listing every widget class, you could never create a custom `View` or `Drawable` without recompiling the Android OS itself.
+- **The invariant:** **A caller holding a base reference (`Animal`, `View`, `PaymentMethod`) invokes a single method signature, and the runtime virtual method table (vtable) dispatches the call to the concrete instance's overridden implementation automatically.**
 
 ### The two kinds
 
@@ -519,6 +622,16 @@ for (a in animals) {
 
 The `for` loop doesn't contain a single `if` about types. Adding a `Cow` class means
 **zero changes** to this loop — that's the Open/Closed principle in action.
+
+#### 🔍 Step-by-step dry run: runtime polymorphic dispatch (`List<Animal>` & Android `List<View>`)
+
+Watch how the exact same `a.makeSound()` (or `view.onDraw(canvas)`) instruction resolves to different code on every iteration of the loop:
+
+| Iteration | Static Type Seen by Compiler | Actual Runtime Object on Heap | Method Selected by Runtime vtable | Output / Screen Effect |
+|---:|---|---|---|---|
+| `i = 0` | `Animal` (or `View`) | `Dog("Rex")` (or `TextView`) | `Dog.makeSound()` (`TextView.onDraw()`) | Prints `"Woof!"` (draws text glyphs) |
+| `i = 1` | `Animal` (or `View`) | `Cat("Tom")` (or `ImageView`) | `Cat.makeSound()` (`ImageView.onDraw()`) | Prints `"Meow"` (draws bitmap drawable) |
+| `i = 2` | `Animal` (or `View`) | `Dog("Bolt")` (or `CircleView`) | `Dog.makeSound()` (`CircleView.onDraw()`) | Prints `"Woof!"` (draws custom circle) |
 
 #### b) Compile‑time polymorphism (overloading)
 Same method name, **different parameters**, chosen at compile time.
@@ -597,10 +710,10 @@ method from the argument types, that's **overloading**.
 
 ```mermaid
 flowchart TB
-    F["Framework: view.draw(canvas)"] --> D{"which View is this really?"}
-    D -->|TextView| T["draws glyphs via a text layout"]
-    D -->|ImageView| I["draws a Drawable"]
-    D -->|CircleView| C["canvas.drawCircle(...)"]
+    F["Caller / Framework: view.draw(canvas)"] --> D{"Which View subclass is this at runtime?"}
+    D -->|TextView| T["TextView.onDraw()<br/>draws glyphs via a text layout"]
+    D -->|ImageView| I["ImageView.onDraw()<br/>draws a Drawable"]
+    D -->|CircleView| C["CircleView.onDraw()<br/>canvas.drawCircle(...)"]
 ```
 
 The framework never wrote a single `if` about your class — it just called `onDraw()`
@@ -609,6 +722,8 @@ and your object supplied the behaviour. That is why adding a new view type requi
 
 ### 📚 Learn more
 - Kotlin polymorphism / overriding: <https://kotlinlang.org/docs/inheritance.html#overriding-methods>
+
+> **Curiosity bridge:** Inheritance + polymorphism look so convenient that beginners try to model *everything* as a class hierarchy (`Bird` → `Penguin`, `BaseActivity` → `BaseNetworkActivity` → `BaseAuthNetworkActivity`). Why does that almost always end in disaster — and what should you do instead? Enter **Composition over Inheritance**.
 
 ---
 
@@ -626,6 +741,10 @@ Instead of *"a Duck **is a** Bird with flying built in"*, say
 to get a variant you need a whole new mould. LEGO (composition) lets you snap
 different parts together and swap a wheel for a rotor whenever you like. Same bricks,
 endless combinations.
+
+### Why it was designed this way (forcing constraint & invariant)
+- **The forcing constraint:** Kotlin and Java allow only **single class inheritance**, and inheritance locks behavior in at compile time. If a screen needs $M$ layout styles, $N$ animation styles, and $K$ data policies, subclassing requires $M \times N \times K$ classes — or forces a giant `BaseActivity` where half the subclasses throw `UnsupportedOperationException` for features they don't want.
+- **The invariant:** **Each independent axis of behavior is extracted into its own focused collaborator interface (`FlyBehaviour`, `LayoutManager`, `ItemAnimator`) and held as a `"has-a"` reference, so behaviors combine linearly ($M + N + K$ classes) and can be swapped at runtime or in tests.**
 
 ### The problem inheritance creates
 
@@ -659,6 +778,16 @@ val penguin = Bird(cannotFly)      // no exception, no broken contract
 
 You've just implemented the **Strategy pattern** — that's how tightly OOP principles
 and design patterns are linked.
+
+### 🔍 Step-by-step dry run: inheritance trap vs composed `Bird`
+
+Compare what happens at runtime when a caller invokes `fly()` / `performFly()` on a penguin:
+
+| Step | Action | Inheritance (`class Penguin : Bird()`) | Composition (`Bird(flyBehaviour)`) | Why composition wins |
+|---:|---|---|---|---|
+| 1 | Instantiate | `val penguin: Bird = Penguin()` | `val penguin = Bird(cannotFly)` | `Penguin` no longer pretends to inherit wing-flying code. |
+| 2 | Invoke fly action | `penguin.fly()` dispatches to `Penguin.fly()` | `penguin.performFly()` delegates to `cannotFly.fly()` | Delegation forwards to a valid plug-in behavior. |
+| 3 | Runtime result | 💥 Throws `UnsupportedOperationException` (crashes caller) | ✅ Prints `"I can't fly"` cleanly (or `cannotFly` isn't even wired to flight-only callers) | Zero surprise exceptions; behavior can even be swapped mid-flight if `flyBehaviour` is a `var`. |
 
 ### Quick decision rule
 | Ask | If yes → |
@@ -714,6 +843,8 @@ answer.
 - Kotlin delegation: <https://kotlinlang.org/docs/delegation.html>
 - See [Strategy](05-behavioral-patterns.md#strategy) and [Decorator](04-structural-patterns.md#decorator).
 
+> **Curiosity bridge:** Once you start connecting objects with `"has-a"` references instead of inheritance, a critical Android lifecycle question pops up: *when the outer object dies (like an `Activity` or `ViewModel`), does the inner object die with it, or does it live on?* That is the exact difference between **Association, Aggregation, and Composition**.
+
 ---
 
 ## Association, Aggregation, Composition
@@ -753,7 +884,7 @@ class House {
    *composition‑like*. (Tagged ≈ because `Window` instances are also owned by other
    constructs such as `Dialog`.)
 2. ✅ **`ViewModel` owns its `viewModelScope`** — the scope is created with the
-   ViewModel and **cancelled in `onCleared()`**. Textbook composition.
+   ViewModel and **cancelled when the `ViewModel` is cleared** (`ViewModel.clear()` cancels the scope right before calling `onCleared()`). Textbook composition.
 3. ✅ **`Lifecycle` owned by its `LifecycleOwner`** — dies with the owner.
 4. ≈ **`ViewGroup` and its children** — a parent manages child layout and drawing.
    *(Precision: the **child** stores its own `LayoutParams`; the parent creates and
@@ -773,9 +904,8 @@ class House {
 |---|---|---|---|---|
 | `Activity` and its `Window` | composition | `Activity` | its `PhoneWindow` | created with, torn down with the activity |
 | `ViewGroup` and its children ≈ | exclusive containment | parent | child views | a child has **one** parent at a time, but it can be removed and re‑parented — so it isn't strict "dies with the whole" composition. The **child** stores its own `LayoutParams`; the parent creates and interprets them |
-| `ViewModel` and `viewModelScope` | **composition** | `ViewModel` | `CoroutineScope` | the scope is **cancelled automatically when the ViewModel is cleared** (just before `onCleared()` runs) — textbook ownership |
+| `ViewModel` and `viewModelScope` | **composition** | `ViewModel` | `CoroutineScope` | the scope is **cancelled automatically when the ViewModel is cleared** (`ViewModel.clear()` cancels the scope right before calling `onCleared()`) — textbook ownership |
 | `LifecycleOwner` and `Lifecycle` | **composition** | the owner | `Lifecycle` | dies with the owner |
-| `ViewGroup` and its children ≈ | composition‑like | parent | child views | parent drives layout/draw, but the **child** stores its own `LayoutParams` |
 | `RecyclerView.Adapter` and its item list | **aggregation** | your adapter subclass | `List<Item>` | items are created elsewhere and outlive the adapter *(the **base** `RecyclerView.Adapter` holds no list — your subclass, or `ListAdapter`, supplies one)* |
 | `Repository` and its `DataSource`s | **aggregation** | repository | data sources | the DI graph owns them; the repository only references them |
 | `Presenter` → `View` interface | **association** | — | — | just a reference — and you **must** release it or you leak the view |
@@ -783,6 +913,8 @@ class House {
 
 **The test for any row:** ask *"if I destroy the whole, must the part die too?"*
 Yes → composition. No, but it's mine to hold → aggregation. Neither → association.
+
+> **Curiosity bridge:** Whether you connect objects via inheritance or composition, you constantly have to define the contract between them. In Kotlin and Java, you have two tools for that job — `interface` and `abstract class`. How do you know which one to pick?
 
 ---
 
@@ -859,6 +991,8 @@ constructor logic**? Then it must be a **class**, not an interface. Make that cl
 `abstract` only when it is *incomplete* or must never be instantiated on its own —
 state alone doesn't require `abstract`.
 
+> **Curiosity bridge:** Now you know every structural tool in OOP (`class`, `object`, `interface`, `abstract class`, inheritance, composition). How do you measure whether the classes you built with these tools are actually *well-designed* or a tangled mess? With two simple metrics: **Coupling & Cohesion**.
+
 ---
 
 ## Coupling & Cohesion
@@ -926,6 +1060,8 @@ class EmailValidator{ fun validate() {} }
 **The test for any row:** if changing a library forces you to edit a class that has
 nothing to do with that library, coupling is too high. If a file changes for several
 unrelated reasons, cohesion is too low.
+
+> **Curiosity bridge:** All the OOP rules above apply to both Java and Kotlin, but Kotlin bakes several OOP best practices (like `final` by default, `sealed` hierarchies, and `by` delegation) directly into the compiler — along with a few gotchas around `val`, `data class`, and extension functions that you must know before writing Android production code.
 
 ---
 
@@ -1006,17 +1142,17 @@ sealed interface Shape {                          // closed hierarchy
     val area: Double                              // abstraction
 }
 
-data class Circle(val r: Double) : Shape {        // value object
-    override val area get() = Math.PI * r * r     // polymorphism
+data class Circle(val radius: Double) : Shape {   // value object
+    override val area get() = Math.PI * radius * radius // polymorphism
 }
 
-data class Rect(val w: Double, val h: Double) : Shape {
-    override val area get() = w * h
+data class Rect(val width: Double, val height: Double) : Shape {
+    override val area get() = width * height
 }
 
-fun describe(s: Shape) = when (s) {               // exhaustive — no `else` needed
-    is Circle -> "Circle area ${s.area}"
-    is Rect   -> "Rect area ${s.area}"
+fun describe(shape: Shape) = when (shape) {       // exhaustive — no `else` needed
+    is Circle -> "Circle area ${shape.area}"
+    is Rect   -> "Rect area ${shape.area}"
 }
 ```
 
@@ -1039,8 +1175,7 @@ fun describe(s: Shape) = when (s) {               // exhaustive — no `else` ne
 | **Low coupling** | Depend on abstractions | Hilt‑injected interfaces |
 | **High cohesion** | One class, one job | One ViewModel per screen |
 
-➡️ Next: **[02 · SOLID Principles](02-solid-principles.md)** — five rules that turn
-these concepts into maintainable code.
+➡️ Next: **[02 · SOLID Principles](02-solid-principles.md)** — OOP gives you the building blocks (`class`, `interface`, inheritance, composition), but it doesn't stop you from putting networking, database queries, and UI rendering inside a single 2,000-line `Activity`. Next, we learn the five SOLID rules that keep your OOP code clean as your app grows.
 
 ---
 

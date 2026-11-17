@@ -1,11 +1,9 @@
 # 06 · Architectural Patterns (Android‑specific)
 
-> These aren't in the original "Gang of Four" book, but they are **the most
-> important patterns for real Android apps.** They answer the big question:
-> *"Where do I put my UI code, my logic, and my data?"*
+> **Architecture is not about adding folders, interfaces, and layers to satisfy a diagram—it is about controlling *who holds references to whom* and *who survives when Android kills your screen*.**
+> These patterns aren't in the original "Gang of Four" book, yet they are **the most important patterns for real Android apps.** Every time you rotate a phone, Android destroys your `Activity`; every time your app goes to the background under memory pressure, Android can kill your entire OS process. Architectural patterns answer the survival question: *"Where do I put my UI code, my logic, and my data so rotation doesn't wipe the screen, background kills don't lose user input, and unit tests run in milliseconds on a laptop JVM instead of a slow emulator?"*
 >
-> The goal of every one of them is the same: **keep the UI thin, make logic
-> testable, and stop the 2000‑line `Activity`.**
+> The goal of every one of them is the same: **keep the UI thin, make logic testable, and stop the 2000‑line `Activity`.**
 
 **In this chapter:**
 [The problem](#the-problem-they-all-solve) ·
@@ -21,6 +19,25 @@
 
 ---
 
+### 🗣️ Plain-English Jargon Translator
+
+Architecture discussions throw around eight terms as if everyone is born knowing them. Loose definitions here are the direct cause of production bugs—pin them down before reading a single pattern:
+
+| Term | Plain-English meaning | What it is NOT / Why the distinction matters |
+|---|---|---|
+| **UI State** | A snapshot of **everything the screen needs to draw right now** (`isLoading = false`, `users = [...]`, `errorMessage = null`). | **Not** the UI widgets themselves (`TextView.text`). **Screen UI = $f(\text{State})$**: given the exact same state object, the screen always draws the exact same pixels. |
+| **Unidirectional Data Flow (UDF)** | A strict one-way traffic circle: **Events flow UP** (from the UI to the ViewModel), and **State flows DOWN** (from the ViewModel to the UI). | **Not** two-way binding where a text field mutates a model while the model simultaneously mutates the text field—a loop that causes infinite update cycles and mystery bugs. |
+| **Single Source of Truth (SSOT)** | Exactly **one owner** holds the canonical copy of any piece of data (e.g., Room DB owns persistent user rows; `_state` in ViewModel owns screen state). Everyone else reads a stream derived from that owner. | **Not** keeping a `users` list inside the Adapter, a second copy in the Fragment, and a third in the ViewModel—which guarantees they will disagree after the first delete or refresh. |
+| **Configuration Change vs. Process Death** | **Configuration change** (screen rotation, dark-mode toggle, foldable posture change) destroys and recreates the `Activity` inside the *same* live OS process (`ViewModel` survives in RAM). **System process death** happens when your app is in the background and Android's Low Memory Killer terminates the *entire Linux process* (`ViewModel` and all RAM die; only `SavedStateHandle` and disk survive). | Beginners routinely think `ViewModel` "persists data." It does **not**—it only survives configuration changes in memory. If the user switches to the camera app and comes back 10 minutes later, a `ViewModel` without `SavedStateHandle` or a database starts from scratch. |
+| **DTO / Entity / Domain Model / UI Model** | Four shapes for the same concept at four borders: **DTO** (Data Transfer Object) matches raw JSON (`snake_case`, nullable); **Entity** matches a Room SQLite table (`@PrimaryKey`); **Domain Model** is clean, framework-free Kotlin for business rules; **UI Model** holds pre-formatted display strings (`"₹1,299"`). | **Not** ceremony for its own sake. Using one class for all four means a backend field rename (`full_name` → `display_name`) or a database migration breaks your Compose UI directly. |
+| **Side Effect / One-shot Event** | An action that must happen **once** (navigating to a detail screen, showing a Snackbar, opening the system share sheet) rather than persistent screen state that should be redrawn after every rotation. | **Not** a permanent boolean in `StateFlow` left set to `true`—because `StateFlow` replays its latest value on rotation, which would fire the navigation or toast a second time when the user rotates the phone. |
+| **Reducer** | A pure function `(currentState, event) -> newState` that takes what the screen looks like now plus what just happened, and returns a brand-new immutable state object without mutating variables in place. | **Not** five separate coroutines flipping `isLoading`, `error`, and `data` independently at different moments—which is how a screen ends up showing a loading spinner and an error banner at the same time. |
+| **Intent (MVI)** | A data object representing a **user's intention or UI action** (` CounterIntent.Increment`, `SearchIntent.SubmitQuery("kotlin")`) sent into a ViewModel's single entry point. | **Not** `android.content.Intent` (the Android OS messaging object used to start an `Activity` or `Service`). Same English word, completely unrelated class. |
+
+> 🧠 **Reframe:** You don't memorize MVC, MVP, MVVM, MVI, Repository, Use Case, Mapper, and Clean Architecture as eight separate topics. They are **one continuous evolutionary story** where each pattern was invented to fix the exact production bug of the one before it.
+
+---
+
 ## The problem they all solve
 
 A beginner puts **everything** in the `Activity`/`Fragment`: network calls, JSON
@@ -29,6 +46,49 @@ parsing, business rules, and UI updates. This "**God Activity**" is:
 - ❌ **Untestable** — logic is tangled with the Android framework (needs a device).
 - ❌ **Fragile** — a rotation destroys the Activity and loses state.
 - ❌ **Unmaintainable** — thousands of lines, everything coupled.
+
+### 🧬 The Evolutionary Arc: Why Each Pattern Was Invented
+
+Every pattern in this chapter exists because the previous one hit a hard wall on Android:
+
+```mermaid
+flowchart TD
+    GOD["Stage 0: God Activity<br/>UI + Network + DB in one 2,000-line class"] -->|"❌ Pain: Untestable & rotation wipes state"| MVC["Stage 1: MVC<br/>Split Model from View/Controller"]
+    MVC -->|"❌ Pain: Activity IS both View & Controller on Android"| MVP["Stage 2: MVP<br/>Extract Presenter + UserView interface"]
+    MVP -->|"❌ Pain: Presenter holds View ref (leaks + manual attach/detach + rotation loss)"| MVVM["Stage 3: MVVM<br/>Delete View ref! View observes StateFlow; ViewModel survives rotation"]
+    MVVM -->|"❌ Pain: Multiple MutableStateFlows desync (loading=true AND error!=null)"| MVI["Stage 4: MVI<br/>Single immutable UiState + unidirectional Intent → Reducer loop"]
+    MVVM -->|"❌ Pain: Where do network, cache & business rules live underneath?"| LAYERS["Stage 5: Repository / Use Case / Mapper / Clean Architecture<br/>Organize Data & Domain layers below the ViewModel"]
+    MVI --> LAYERS
+```
+
+| Stage | What it introduced | The exact pain it fixed | The flaw that forced the next evolution |
+|---|---|---|---|
+| **Stage 0: God Activity** | Everything inside `onCreate()` and click listeners | None — fastest first hour of coding | Impossible to unit-test on JVM; screen rotation destroys in-flight network data |
+| **Stage 1: MVC** | Separate `Model` classes from UI code | Data structures no longer live inside `TextView` tags | On Android, `Activity` is both `View` and `Controller`, collapsing right back into a God Activity |
+| **Stage 2: MVP** | Passive `UserView` interface + pure-Kotlin `Presenter` | **JVM unit testing!** Swap `Activity` for a `FakeView` in JUnit | Presenter holds a direct reference to `View` (memory leaks unless manually detached) and dies on rotation |
+| **Stage 3: MVVM** | Observable `StateFlow`/`LiveData` + Jetpack `ViewModel` | **Deletes the `View` reference** and **survives rotation automatically** via `ViewModelStore` | A ViewModel with 5 separate `MutableStateFlow` properties can emit impossible combinations (`loading = true` while `error != null`) |
+| **Stage 4: MVI** | Single immutable `UiState` + sealed `Intent` + `Reducer` | **Eliminates state desynchronization**; one state object makes state transitions deterministic and easy to reproduce in unit tests | Only organizes the Presentation layer—doesn't answer how Room, Retrofit, and shared business rules fit underneath |
+| **Stage 5: Repository / Use Case / Mapper / Clean Architecture** | Single-source-of-truth data facade, reusable domain actions, boundary mappers, inward dependency rule | Decouples ViewModels from Retrofit/Room, shares business rules across screens, and isolates server/DB schema changes | Adds file/mapping ceremony that must be matched to app complexity |
+
+### 🔒 The Two Forcing Constraints of Android UI
+
+Why can't Android apps just use plain object-oriented code like a command-line program? Because Android enforces **two ruthless OS constraints**:
+
+1. **The Main-Thread Frame Budget (`16.6 ms` at 60 Hz / `8.3 ms` at 120 Hz):** All UI drawing and touch handling happen on one thread. Any blocking disk read or network call on the main thread drops frames (jank), throws `NetworkOnMainThreadException`, or triggers an **Application Not Responding (ANR) dialog (~5 seconds of blocked input dispatch)**. Architecture must push I/O off the main thread while delivering results back safely.
+2. **The Ephemeral Lifecycle & Process Model:** You do **not** own the lifecycle of your `Activity` or your OS process. The system destroys and recreates `Activity` instances on every configuration change, and kills your entire process when backgrounded under memory pressure.
+
+### ⚡ Configuration Change (Rotation) vs. System Process Death
+
+Beginners struggle with the difference between **screen rotation** and **system process death** more than almost anything else in Android. Memorize this survival trace:
+
+| Scenario | What triggers it | `Activity` / `Fragment` / Compose Tree | Jetpack `ViewModel` (in RAM) | Singletons / In-Memory Cache (in RAM) | `SavedStateHandle` / `onSaveInstanceState` (`Bundle`) | `Room` / `DataStore` (Disk) |
+|---|---|---|---|---|---|---|
+| **1. Configuration Change** | User rotates phone, toggles dark mode, changes system language, or unfolds a foldable | 💀 **Destroyed & recreated** (new `Activity` instance; `onDestroy()` runs) | ✅ **Survives untouched** (exact same `ViewModel` object instance retained in `ViewModelStore`; `onCleared()` does **not** run) | ✅ **Survives untouched** (same Linux process) | ✅ **Survives in-memory** (`ViewModel` and its in-memory `SavedStateHandle` are the **exact same object instance** across recreation, while the new `Activity` also receives the saved `Bundle` in `onCreate(savedInstanceState)`) | ✅ **Survives** (on flash storage) |
+| **2. System Process Death** | User presses Home, opens Camera/games, OS runs low on RAM and kills your backgrounded app; user returns via Recents | 💀 **Killed without `onDestroy()`** (entire OS process killed; new `Activity` created when user returns) | 💀 **Destroyed without `onCleared()`!** (RAM wiped; a brand-new `ViewModel` is created on return) | 💀 **Destroyed!** (all static/Hilt singletons re-initialized from zero) | ✅ **Survives!** (`onSaveInstanceState()` and `SavedStateHandle` serialization run when the `Activity` stops—**after `onStop()` on API 28+**; the small `< 1 MB` Binder-limited `Bundle` [keep under ~50 KB in practice to avoid `TransactionTooLargeException`] is held in `system_server` memory while the task stays in Recents) | ✅ **Survives!** (persisted on disk) |
+| **3a. User Presses Back Out of Screen** | User explicitly presses Back or UI calls `finish()` / `popBackStack()` | 💀 **Finished intentionally** (`onDestroy()` **does** run) | 💀 **Cleared** (`ViewModel.onCleared()` **does** run) | ✅ **Survives in RAM** (as long as the app process stays alive) | ❌ **Discarded** (user asked to close the screen/destination) | ✅ **Survives** (until app uninstall / clear data) |
+| **3b. User Swipes App Away from Recents / Force Stop** | User swipes task card from Recents or Force Stops in Settings | 💀 **Process terminated** (`onDestroy()` is **not** guaranteed to run) | 💀 **Killed with process** (`onCleared()` is **not** guaranteed to run) | 💀 **Destroyed** (process exits) | ❌ **Discarded** (task removed; transient `SavedStateHandle` state for that task is dropped) | ✅ **Survives** (until app uninstall / clear data) |
+
+> ⚠️ **The #1 Beginner Trap:** Storing the user's unsaved form draft or selected filter ID *only* in a plain `ViewModel` property (`var selectedUserId: String`) and thinking *"ViewModel survives lifecycle, so I'm safe!"* It survives **rotation**, not **process death**. Keep transient scroll/filter keys and unsaved inputs in **`SavedStateHandle`**, and keep real application data in **`Room` or `DataStore`**.
 
 Architectural patterns split responsibilities into layers. The common vocabulary:
 
@@ -45,6 +105,8 @@ Architectural patterns split responsibilities into layers. The common vocabulary
 
 ## MVC: Model-View-Controller
 
+> **Stage 1: MVC (from Stage 0: God Activity):** MVC tries to rescue the God Activity by pulling data and business rules out into a separate `Model`. It works on the web—and immediately collapses on Android because `Activity` is both the `View` and the `Controller`.
+
 ### In one line
 The original UI split: **Controller** handles input, updates the **Model**, which
 updates the **View**.
@@ -60,6 +122,9 @@ Classic MVC assumes the View observes the Model directly. On Android there's no 
 place for the Controller, so it usually degrades into: **Activity = Controller + View
 mixed together**, with a separate Model. This is why "MVC on Android" often just means
 the God Activity — and why the community moved to MVP/MVVM.
+
+- **The forcing constraint:** Android's `Activity` owns the window, inflates the XML layout (`setContentView`), *and* receives touch/click callbacks (`setOnClickListener`).
+- **The broken invariant:** Classic MVC requires `View` and `Controller` to be separate objects with separate lifecycles; Android fuses both responsibilities into a single `Activity` subclass.
 
 ### UML
 
@@ -137,6 +202,8 @@ how the God Activity is born, and why MVP and MVVM were invented.
 
 ## MVP: Model-View-Presenter
 
+> **Stage 2: MVP (from Stage 1: MVC):** Since Android fused `View` and `Controller` inside `Activity`, MVP gives up on making `Activity` the Controller. Instead, MVP declares the `Activity` to be **100% dumb View**, hides it behind a `UserView` Kotlin interface, and moves all presentation logic into a pure-Kotlin `Presenter` that can be tested in milliseconds with plain JUnit.
+
 ### In one line
 The **Presenter** holds all UI logic and talks to a **passive View** through an
 interface — making logic unit‑testable without a device.
@@ -148,28 +215,32 @@ for another one with the same strings and the show is identical — which is exa
 why you can swap in a *fake* View for testing.
 
 ### How it works
-- **View** (Activity/Fragment) implements a `View` interface with dumb methods like
+- **View** (Activity/Fragment) implements a `UserView` interface with dumb methods like
   `showLoading()`, `showUsers(list)`. It forwards user actions to the Presenter.
 - **Presenter** contains the logic, calls the Model, and tells the View what to show.
   It has **no Android imports** → testable with plain JUnit.
+- **The forcing constraint & invariant:** JUnit tests on a developer's laptop run against a standard JVM where `android.app.Activity` methods throw `RuntimeException("Method ... not mocked")`. **Invariant:** *The `Presenter` must contain zero `android.*` imports and communicate with the screen exclusively through the `UserView` interface.*
 
 ### UML
 
 ```mermaid
 classDiagram
-    class ContractView {
+    class UserView {
         <<interface>>
+        +showLoading() void
         +showUsers(list) void
-        +showError() void
+        +showError(e) void
     }
     class UserActivity
     class UserPresenter {
-        -view ContractView
+        -view UserView?
+        +attachView(view) void
+        +detachView() void
         +loadUsers() void
     }
     class UserRepository
-    ContractView <|.. UserActivity
-    UserPresenter --> ContractView : updates via interface
+    UserView <|.. UserActivity
+    UserPresenter --> UserView : updates via interface
     UserPresenter --> UserRepository : fetches
     UserActivity --> UserPresenter : forwards actions
 ```
@@ -177,17 +248,17 @@ classDiagram
 ### 🤔 The diagram in plain English
 | Box | Who it is |
 |-----|-----------|
-| **ContractView** | An interface of dumb commands: `showUsers()`, `showError()`. |
-| **UserActivity** | Implements that interface. Contains **no logic** — it just draws. |
+| **UserView** | An interface of dumb commands: `showLoading()`, `showUsers()`, `showError()`. |
+| **UserActivity** | Implements `UserView`. Contains **no logic** — it just draws. |
 | **UserPresenter** | All the logic. **Zero Android imports** → plain JUnit testable. |
 | **UserRepository** | Where data comes from. |
 
-**Why the interface exists:** the Presenter talks to `ContractView`, not to
-`UserActivity`. In a test you pass a `FakeView` and assert `showUsers()` was called —
+**Why the interface exists:** the Presenter talks to `UserView`, not to
+`UserActivity`. In a test you pass a `FakeUserView` and assert `showUsers()` was called —
 no emulator required. That testability was MVP's whole selling point.
 
-⚠️ **And its cost:** the Presenter **holds a reference** to the View, so you must
-`detachView()` when the screen stops or you leak the Activity.
+⚠️ **And its cost:** the Presenter **holds a reference** to `UserView`, so you must
+call `detachView()` when the screen stops or you leak the Activity.
 
 ### Kotlin example
 
@@ -199,23 +270,49 @@ interface UserView {
 }
 
 class UserPresenter(
-    private val view: UserView,
     private val repo: UserRepository,
-    private val scope: CoroutineScope,   // e.g. viewLifecycleOwner.lifecycleScope
+    private val scope: CoroutineScope,   // ← MVP has no viewModelScope; you supply one
 ) {
+    private var view: UserView? = null
+    private var loadJob: Job? = null
+
+    fun attachView(view: UserView) {
+        this.view = view
+    }
+
+    fun detachView() {
+        loadJob?.cancel()
+        this.view = null                 // ← critical: breaks reference to Activity/Fragment
+    }
+
     fun loadUsers() {
-        view.showLoading()
-        scope.launch {                   // ← MVP has no viewModelScope; you supply one
+        view?.showLoading()
+        loadJob = scope.launch {
             runCatching { repo.getUsers() }
-                .onSuccess { view.showUsers(it) }
-                .onFailure { view.showError(it) }
+                .onSuccess { users -> view?.showUsers(users) }
+                .onFailure { e ->
+                    if (e is CancellationException) throw e
+                    view?.showError(e)
+                }
         }
     }
 }
 
 class UserActivity : AppCompatActivity(), UserView {
     private val repo: UserRepository = TODO("Provide a concrete implementation via DI")
-    private val presenter by lazy { UserPresenter(this, repo, lifecycleScope) }
+    private val presenter by lazy { UserPresenter(repo, lifecycleScope) }
+
+    override fun onStart() {
+        super.onStart()
+        presenter.attachView(this)
+        presenter.loadUsers()
+    }
+
+    override fun onStop() {
+        presenter.detachView()           // ← forget this and UserPresenter leaks UserActivity!
+        super.onStop()
+    }
+
     override fun showLoading() { /* progressBar.isVisible = true */ }
     override fun showUsers(users: List<User>) { /* adapter.submit(users) */ }
     override fun showError(e: Throwable) { /* show a snackbar */ }
@@ -280,10 +377,12 @@ fact that a Jetpack `ViewModel` survives rotation for free, and MVP's extra
 4. ≈ **Google's old `todo-mvp` architecture sample** — the reference MVP app that
    popularised the pattern (2015–2019 era).
 5. ≈ **`Presenter.attachView()` / `detachView()`** in `onStart`/`onStop` — the manual
-   lifecycle handling MVP requires (and a common leak source). For a **Fragment** you
-   must *also* release the view in `onDestroyView()`, which fires before `onDestroy()`
-   and can happen without `onStop()` during back‑stack transactions — detaching only
-   in `onStop()` is exactly how the leak happens.
+   lifecycle handling MVP requires (and a common leak source). In Fragments, the
+   **View hierarchy** (`onCreateView` → `onDestroyView`) has a shorter lifecycle than
+   the **Fragment instance** (`onCreate` → `onDestroy`). When a Fragment is placed on
+   the back stack, `onDestroyView()` runs while the Fragment instance stays alive in
+   memory — holding a View or ViewBinding reference past `onDestroyView()` leaks the
+   entire view tree.
 6. ↔ **Modern equivalent** — Jetpack **`ViewModel`** removes the View interface and
    the manual attach/detach entirely. Prefer MVVM for new code.
 
@@ -295,6 +394,8 @@ fact that a Jetpack `ViewModel` survives rotation for free, and MVP's extra
 ## MVVM: Model-View-ViewModel
 
 > **The Google‑recommended pattern.** Learn this one well.
+>
+> **Stage 3: MVVM (from Stage 2: MVP):** MVP solved unit testing, but the Presenter's direct `view: UserView` reference forced manual `attachView()`/`detachView()` lifecycle ceremony and lost state on rotation. MVVM **flips the dependency arrow**: the `ViewModel` holds **zero reference to the View**, exposes an observable `StateFlow`, and lives inside a system-retained `ViewModelStore` that automatically survives screen rotation.
 
 ### In one line
 The **ViewModel exposes observable state**; the **View observes it** and re‑renders.
@@ -312,6 +413,7 @@ away — which is exactly why the ViewModel can't leak your Activity.
 - **ViewModel** (a Jetpack `ViewModel`) holds UI state, survives configuration
   changes, and calls the Repository. **No View reference** → no leaks, easy tests.
 - **Model / Repository** provides data.
+- **The forcing constraint & invariant:** Because `ViewModel` outlives individual `Activity` and `Fragment` instances across rotations, holding any reference to a `View`, `Activity`, or `Fragment` inside a `ViewModel` pins the entire destroyed UI hierarchy in RAM (a severe memory leak). **Invariant:** *`ViewModel` never knows who is observing it; it only mutates private `_state` and exposes read-only `state: StateFlow<UiState>`.*
 
 The magic vs MVP: the View **observes** state instead of the middle layer pushing to
 a View interface. Fewer interfaces, and the Jetpack `ViewModel` survives rotation.
@@ -357,9 +459,10 @@ whole point.)*
 change removes leaks, removes the `Contract` interfaces, and lets the ViewModel
 outlive the screen.
 
-**The two‑way loop:**
-- **Up:** the View calls plain functions (`viewModel.loadUsers()`).
+**Unidirectional loop (events up, state down):**
+- **Up:** the View sends events by calling plain functions (`viewModel.loadUsers()`).
 - **Down:** the View *observes* `state` and re‑renders whenever it changes.
+- *(Note: Modern MVVM in Jetpack uses unidirectional data flow—events up, state down; legacy XML Data Binding's `@={}` two-way binding syntax is an older exception.)*
 
 ### Kotlin example (StateFlow + Jetpack ViewModel)
 
@@ -378,12 +481,21 @@ class UsersViewModel @Inject constructor(
     private val _state = MutableStateFlow(UsersUiState())
     val state: StateFlow<UsersUiState> = _state.asStateFlow()
 
+    init {
+        loadUsers() // Triggered once per ViewModel lifetime, NOT re-run on screen rotation
+    }
+
     fun loadUsers() {
         viewModelScope.launch {
-            _state.update { it.copy(loading = true) }
+            _state.update { it.copy(loading = true, error = null) }
             runCatching { repo.getUsers() }
-                .onSuccess { users -> _state.update { it.copy(loading = false, users = users) } }
-                .onFailure { e -> _state.update { it.copy(loading = false, error = e.message) } }
+                .onSuccess { users ->
+                    _state.update { it.copy(loading = false, users = users, error = null) }
+                }
+                .onFailure { e ->
+                    if (e is CancellationException) throw e // Never swallow coroutine cancellation!
+                    _state.update { it.copy(loading = false, error = e.message) }
+                }
         }
     }
 }
@@ -393,14 +505,17 @@ class UsersViewModel @Inject constructor(
 class UsersFragment : Fragment() {
     private val viewModel: UsersViewModel by viewModels()
 
-    override fun onViewCreated(v: View, s: Bundle?) {
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.state.collect { render(it) }
             }
         }
-        viewModel.loadUsers()
+        // Note: Do NOT call viewModel.loadUsers() unconditionally here — onViewCreated()
+        // runs again on every screen rotation! Initial load belongs in ViewModel.init (or stateIn).
     }
+
     private fun render(state: UsersUiState) { /* update views */ }
 }
 ```
@@ -437,7 +552,7 @@ If you find any, it isn't MVVM yet — the ViewModel must be ignorant of the UI.
 
 ### 🔍 The full picture — one user tap, end to end
 
-This is what "MVVM + Repository" actually looks like at runtime:
+In the simple snippet above, `UsersViewModel` called a one-shot `suspend fun getUsers()`. In a production offline-first app, we upgrade `UsersViewModel` to observe a reactive database stream (`repo.observeUsers(): Flow<List<User>>`) while triggering network syncs via `repo.refresh()`. That upgrade produces the two-emission flow below (instant cached data from Room first, followed by fresh network data written through Room):
 
 ```mermaid
 sequenceDiagram
@@ -478,20 +593,19 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    subgraph Before["Before rotation"]
-        A1[Activity #1] --> S[ViewModelStore]
-        S --> VM[UsersViewModel<br/>holds loaded data]
-    end
-    subgraph After["After rotation"]
-        A2[Activity #2 - NEW object] --> S
-    end
-    S -.retained by ComponentActivity<br/>as non-configuration state.-> S
+    A1["Activity #1 (destroyed on rotate)"] --> S["ViewModelStore (retained in-process via onRetainNonConfigurationInstance)"]
+    A2["Activity #2 (new instance)"] --> S
+    S --> VM["UsersViewModel (same instance, holds loaded data)"]
 ```
 
-**The flow:** the Activity object is destroyed and a brand‑new one created — but
-`ComponentActivity` hands the **`ViewModelStore` to the system as non‑configuration
-instance state**, and the new Activity picks it back up. Asking for a
-`UsersViewModel` returns **the same instance**, with the data it already had.
+**The flow:** the old `Activity` object is destroyed and a brand‑new one created — but
+`ComponentActivity` retains the **`ViewModelStore` in-process across recreation via
+`onRetainNonConfigurationInstance()`** (held in the app's own `ActivityThread`
+`ActivityClientRecord`). Because that object reference stays inside your app's own
+process heap and **never crosses Binder to `system_server`**, retention is instant,
+can hold arbitrary objects or active coroutines, and **does not survive system process
+death**. When the new `Activity` starts, asking for `UsersViewModel` returns **the
+exact same instance**, with the data it already had.
 
 > ⚠️ Two caveats worth knowing: this does **not** survive *process death* (use
 > `SavedStateHandle` — see [Memento](05-behavioral-patterns.md#memento)), and whether
@@ -513,10 +627,10 @@ instance state**, and the new Activity picks it back up. Asking for a
 
 ### 📱 In Android / libraries
 1. **Jetpack `ViewModel` + `viewModels()`/`hiltViewModel()`**.
-2. **`LiveData`**, **`StateFlow`**, **Data Binding** (`@={}` two‑way binding).
+2. **`StateFlow`** and **`LiveData`** observable state holders.
 3. **`collectAsStateWithLifecycle()`** in Compose.
 4. **`SavedStateHandle`** for state that survives process death.
-5. **Databinding library** `<layout>`/`<data>` binding to VM.
+5. **Legacy XML Data Binding** (`<layout>` / `@={}` two‑way binding to VM).
 6. **Room + ViewModel** exposing DB `Flow`s.
 7. **Paging 3** `Pager().flow.cachedIn(viewModelScope)`.
 8. **Hilt `@HiltViewModel`** injection.
@@ -532,6 +646,8 @@ instance state**, and the new Activity picks it back up. Asking for a
 
 ## MVI: Model-View-Intent
 
+> **Stage 4: MVI (from Stage 3: MVVM):** In loosely structured MVVM, developers often expose three or four separate streams (`isLoading: StateFlow<Boolean>`, `error: StateFlow<String?>`, `users: StateFlow<List<User>>`). When one coroutine forgets to clear `error` or set `isLoading = false`, the screen renders an impossible combination (a spinner *on top of* an error banner). MVI eliminates multi-property state desynchronization by enforcing **one immutable `UiState` object**, **one `onIntent(...)` entry point**, and a **pure reducer loop**.
+
 ### In one line
 An evolution of MVVM with **one single immutable state object** and a **one‑way data
 flow**: user *Intents* → reducer → new *State* → View renders.
@@ -544,6 +660,74 @@ A **vending machine.** You can only interact through a fixed set of **buttons**
 **state** (idle → coin accepted → dispensing), and the display always shows that
 one state. You can never put it into a half‑valid condition, and knowing the state
 tells you everything.
+
+### 🔬 Why MVI Exists: The Multi-Property State Desync Bug
+
+Before looking at the MVI class diagram, look at the exact production bug that pushes teams from multi-stream MVVM to a single immutable `UiState` with a reducer:
+
+```kotlin
+// partial snippet
+// 🔴 Buggy 3-Flow ViewModel: 3 separate MutableStateFlows that easily get out of sync
+class BuggyUsersViewModel(private val repo: UserRepository) : ViewModel() {
+    val isLoading = MutableStateFlow(false)
+    val users = MutableStateFlow<List<User>>(emptyList())
+    val error = MutableStateFlow<String?>(null)
+
+    fun refresh() {
+        viewModelScope.launch {
+            isLoading.value = true
+            // ❌ BUG 1: Forgot to reset `error.value = null` when starting a retry!
+            // While retry is in flight, UI shows BOTH a loading spinner AND the old error banner.
+            runCatching { repo.getUsers() }
+                .onSuccess { fetchedUsers ->
+                    users.value = fetchedUsers
+                    isLoading.value = false
+                    // ❌ BUG 2: Still forgot `error.value = null`!
+                }
+                .onFailure { throwable ->
+                    if (throwable is CancellationException) throw throwable
+                    error.value = throwable.message
+                    // ❌ BUG 3: Forgot `isLoading.value = false` on failure path!
+                    // Spinner spins forever on top of the error message.
+                }
+        }
+    }
+}
+```
+
+```kotlin
+// partial snippet
+// 🟢 Single Immutable UiState: one atomic emission and one centralized reducer place
+// to inspect every field transition (rather than scattered _loading, _error, _items mutations)
+data class UsersScreenState(
+    val isLoading: Boolean = false,
+    val users: List<User> = emptyList(),
+    val errorMessage: String? = null,
+)
+
+fun reduceRefreshStart(current: UsersScreenState): UsersScreenState =
+    current.copy(isLoading = true, errorMessage = null)
+
+fun reduceRefreshSuccess(current: UsersScreenState, users: List<User>): UsersScreenState =
+    current.copy(isLoading = false, users = users, errorMessage = null)
+
+fun reduceRefreshFailure(current: UsersScreenState, error: String): UsersScreenState =
+    current.copy(isLoading = false, errorMessage = error)
+```
+
+#### Step-by-Step State Transition Trace (Multi-Flow Desync vs. Single Immutable `UiState`)
+
+Follow a user who taps **Refresh** offline (Step 2 fails), turns Wi-Fi back on, and taps **Retry** (Steps 3–4):
+
+| Step | Event / Trigger | 🔴 Buggy Separate Flows (`isLoading`, `users`, `error`) | 🟢 Single Immutable `UiState` (Reducer Transition) | What the User Sees on Screen |
+|---:|---|---|---|---|
+| **0** | Initial screen open | `isLoading = false`<br>`users = []`<br>`error = null` | `UsersScreenState(isLoading = false, users = [], errorMessage = null)` | Empty state screen |
+| **1** | User taps **Refresh** | `isLoading = true`<br>`users = []`<br>`error = null` | `reduceRefreshStart(current)` → `current.copy(isLoading = true, errorMessage = null)` | Loading spinner centered |
+| **2** | Network fails (`IOException: Offline`) | `isLoading = true` *(forgot to reset!)*<br>`users = []`<br>`error = "Offline"` | `reduceRefreshFailure(current, "Offline")` → `current.copy(isLoading = false, errorMessage = "Offline")` | 🔴 **Buggy:** Spinner *and* `"Offline"` banner overlap<br>🟢 **Clean:** Only `"Offline"` + **Retry** button |
+| **3** | User enables Wi-Fi & taps **Retry** | `isLoading = true`<br>`users = []`<br>`error = "Offline"` *(stale error never cleared!)* | `reduceRefreshStart(current)` → `current.copy(isLoading = true, errorMessage = null)` | 🔴 **Buggy:** Still shows `"Offline"` during retry<br>🟢 **Clean:** Error clears; clean loading spinner |
+| **4** | Network returns `[User("Ada")]` | `isLoading = false`<br>`users = [Ada]`<br>`error = "Offline"` *(still stuck!)* | `reduceRefreshSuccess(current, [Ada])` → `current.copy(isLoading = false, users = [Ada], errorMessage = null)` | 🔴 **Buggy:** Shows Ada's row *plus* stale `"Offline"` banner<br>🟢 **Clean:** Renders `[Ada]` cleanly |
+
+- **The forcing constraint & invariant:** Compose recomposes on any state emission. If screen state is split across $N$ independent mutable properties, $N$ updates happen non-atomically and any forgotten reset leaves a zombie state on screen. A single `UiState` gives you **one atomic emission and one centralized reducer place** to inspect every field transition. **Invariant:** *Every event produces a single atomic `UiState` transition via `_state.update { current -> ... }` where `isLoading`, `users`, and `errorMessage` are updated together.*
 
 ### UML
 
@@ -573,6 +757,14 @@ classDiagram
     View ..> CounterState : collects
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **Intent** | A user action, modelled as an object (`Increment`, `Decrement`, `Submit`). |
+| **Reducer (`CounterViewModel`)** | Takes `(oldState, intent) → newState` through the single `onIntent()` entry point. |
+| **State (`CounterState`)** | **One immutable object** describing the *entire* screen. |
+| **View** | Renders that state. Sends intents. Nothing else. |
+
 Note the **single** `onIntent()` entry point and the **single** `state` output —
 that's the whole pattern. As in MVVM, there is **no `ViewModel --> View` arrow**: the
 ViewModel publishes state and the View subscribes to it.
@@ -581,19 +773,11 @@ ViewModel publishes state and the View subscribes to it.
 
 ```mermaid
 flowchart LR
-    U[User action] -->|Intent/Event| VM[ViewModel/Reducer]
+    U["User action"] -->|"Intent / Event"| VM["ViewModel / Reducer"]
     VM -->|produces new| S[Immutable State]
     S -->|render| V[View]
     V -->|next action| U
 ```
-
-### 🤔 The diagram in plain English
-| Box | Who it is |
-|-----|-----------|
-| **Intent** | A user action, modelled as an object (`Increment`, `Submit`). |
-| **Reducer** | A pure function: `(oldState, intent) → newState`. |
-| **State** | **One immutable object** describing the *entire* screen. |
-| **View** | Renders that state. Sends intents. Nothing else. |
 
 **It's a circle, and it only turns one way.** There is no path from View back to State
 except by sending an Intent — which is precisely what makes MVI predictable: to know
@@ -603,8 +787,9 @@ produced it.
 - Everything the screen needs is in **one `State` data class** (single source of truth).
 - The View sends **Intents** (events) up; the ViewModel **reduces** them into a new
   State; the View renders that State. Data flows **one way**, always.
-- Optional **side effects** (one‑shot events like navigation/toasts) go through a
-  separate channel (`SharedFlow`/`Channel`) so they aren't re‑emitted on rotation.
+- Optional **side effects** (one‑shot events like navigation/toasts) are either modeled
+  as consumable fields in `UiState` or sent through a buffered `Channel` so they aren't
+  re‑triggered on rotation.
 
 ### Kotlin example
 
@@ -641,11 +826,11 @@ class CounterViewModel : ViewModel() {
 | **Reducer** | `_state.update { it.copy(...) }` | Orbit `reduce {}`, a Redux reducer |
 | **State** | one `data class UiState` in a `StateFlow` | Mavericks `MavericksState`, Orbit `Container` |
 | **View** | Compose reading `collectAsStateWithLifecycle()` | same |
-| **Side effect** | `Channel`/`SharedFlow` for nav & snackbars | Orbit `postSideEffect` |
+| **Side effect** | State-modeled event (`userMessage: Message?`) or buffered `Channel` | Orbit `postSideEffect` |
 
 **The test:** can you describe the whole screen with **one value**, and reproduce any
-bug by replaying a list of intents? If state is spread across several fields, you're
-doing MVVM — which is fine, just not MVI.
+state transition by replaying a list of intents? If state is spread across several
+independent flows, you're doing multi-stream MVVM — which is fine, just not MVI.
 
 ### 🔍 The MVI loop in practice — a search screen
 
@@ -677,53 +862,58 @@ sequenceDiagram
 reproduce a bug, you log that one object. To test, you assert on it:
 
 ```kotlin
-@Test fun `submitting a query shows results`() = runTest {
-    vm.onIntent(QueryChanged("kotlin"))
-    vm.onIntent(Submit)
-    assertEquals(expectedResults, vm.state.value.results)   // one object to assert on
+// Uses a JUnit 4 MainDispatcherRule (or StandardTestDispatcher) for viewModelScope
+@Test
+fun `submitting a query shows results`() = runTest {
+    val viewModel = SearchViewModel(FakeSearchRepository())
+
+    viewModel.onIntent(SearchIntent.QueryChanged("kotlin"))
+    viewModel.onIntent(SearchIntent.Submit)
+    advanceUntilIdle()
+
+    assertEquals(expectedResults, viewModel.state.value.results) // one object to assert on
 }
 ```
 
-### ⚠️ The one‑shot event trap (and its fix)
+### ⚠️ One‑Shot Side Effects (and the Rotation Trap)
 
 Navigation and snackbars must fire **exactly once** — but `StateFlow` replays its
-last value to every new collector, so a rotation would re‑trigger them:
+latest value to every new collector, so leaving an unconsumed flag inside `StateFlow`
+re‑triggers the action on rotation:
 
 ```mermaid
 flowchart LR
-    subgraph Wrong["❌ event inside State"]
-        A["State(navigateTo = 'detail')"] --> B[rotate]
-        B --> C["state replayed<br/>→ navigates AGAIN"]
+    subgraph Wrong["❌ Unconsumed event left in State"]
+        A["State(navigateTo = 'detail')"] --> B["Screen rotates"]
+        B --> C["StateFlow replays<br/>→ navigates AGAIN"]
     end
-    subgraph Right["✅ separate effect channel"]
-        D["StateFlow → screen state"] --> E[safe to replay]
-        F["SharedFlow/Channel → effects"] --> G[consumed once]
+    subgraph Right["✅ Consumed state or buffered Channel"]
+        D["StateFlow → screen state<br/>(or userMessage + onMessageShown())"] --> E["Safe across rotation"]
+        F["Channel(BUFFERED).receiveAsFlow()"] --> G["Buffered across rotation,<br/>consumed once"]
     end
 ```
+
+Choose carefully between the three common ways teams handle one-shot events:
+
+1. **State-modeled events (`val userMessage: Message?` + `viewModel.onMessageShown()`):** **Google's recommended pattern** whenever an event must **never** be lost across coroutine cancellation or configuration change. The UI displays the message (or triggers navigation) and immediately calls `viewModel.onMessageShown()` to clear the field (`_state.update { it.copy(userMessage = null) }`).
+2. **Buffered `Channel` (`Channel<Effect>(Channel.BUFFERED).receiveAsFlow()`):** Buffers emissions while no collector is attached during the brief rotation gap and delivers each effect to a single collector once the new UI starts.
+3. **`MutableSharedFlow(replay = 0)`:** **Drops** any event emitted while no collector is active (for example, mid-rotation when the old `Fragment`/`Activity` has stopped collecting and the new one hasn't started yet). Only use `replay = 0` for ephemeral effects you are okay losing if the screen is stopped.
 
 ```kotlin
 class SearchViewModel : ViewModel() {
-    val state: StateFlow<SearchState> = …            // replayable screen state
+    val state: StateFlow<SearchState> = _state.asStateFlow() // replayable screen state
     private val _effects = Channel<Effect>(Channel.BUFFERED)
-    val effects = _effects.receiveAsFlow()            // one-shot: navigate, toast
+    val effects = _effects.receiveAsFlow()                   // buffered one-shot effects
 }
 ```
-
-> ⚠️ **Know the official position before you reach for a `Channel`.** Google's
-> [UI events guide](https://developer.android.com/topic/architecture/ui-layer/events)
-> recommends that ViewModel‑originated events **result in a state update** — e.g. a
-> `userMessage: String?` field you clear once shown, or a boolean the UI consumes in a
-> `LaunchedEffect`. A `Channel` is the widely used community alternative; buffer it,
-> and remember an unbuffered one can suspend or drop if nothing is collecting.
-> `SingleLiveEvent` is the older workaround and is no longer recommended.
 
 ### MVVM vs MVI (the key differences)
 | | **MVVM** | **MVI** |
 |--|----------|---------|
-| State shape | Often several `LiveData`/flows | **One** immutable state object |
-| Data flow | Can be bidirectional/ad‑hoc | Strictly **unidirectional** |
+| State shape | Often several `LiveData`/flows (or one `UiState`) | **One** immutable state object |
+| Data flow | Unidirectional in modern Jetpack (legacy `@={}` could be bidirectional) | Strictly **unidirectional** |
 | Events in | Direct VM method calls | Modeled **Intents** (often sealed) |
-| Predictability | Good | **Excellent** (state is reproducible) |
+| Predictability | Good | **Excellent** (state transitions are deterministic) |
 | Boilerplate | Less | More (intents, reducer, effects) |
 | Best with | Views or Compose | Compose, complex screens |
 
@@ -760,6 +950,8 @@ class SearchViewModel : ViewModel() {
 
 ## Repository
 
+> **Stage 5a — Repository (Stage 5: Repository / Use Case / Mapper / Clean Architecture):** Once your `ViewModel` manages UI state cleanly, where does the actual data come from? If the `ViewModel` calls Retrofit and Room directly, every screen must reinvent caching, retry logic, and offline fallback. The **Repository** sits directly below the `ViewModel` (or Use Case) and establishes a **Single Source of Truth (SSOT)** for each data domain.
+
 ### In one line
 A class that is the **single source of truth for a type of data**, hiding *where* the
 data comes from (network, database, cache) behind a clean interface.
@@ -775,13 +967,15 @@ The ViewModel asks the Repository for data. The Repository decides: return cache
 data? fetch from network and save to DB? The rest of the app **doesn't care** — it's
 a Facade over your data sources, and the backbone of the **Data layer**.
 
+- **The forcing constraint & invariant:** Mobile networks are high-latency and drop packets when users enter elevators or subways; meanwhile, multiple screens may display the same user profile simultaneously. **Invariant (Offline-First SSOT):** *The UI never displays raw network responses directly; `refresh()` maps network DTOs into `Room` entities, and the UI observes `Room`'s `Flow<List<User>>` as the single source of truth.*
+
 ### UML
 
 ```mermaid
 classDiagram
     class UserRepository {
         <<interface>>
-        +observeUsers() Flow~List~User~~
+        +observeUsers() Flow~UserList~
         +refresh() void
     }
     class UserRepositoryImpl
@@ -821,16 +1015,17 @@ interface UserRepository {
 }
 
 class DefaultUserRepository(
-    private val api: UserApi,        // Retrofit
-    private val dao: UserDao,        // Room
+    private val api: UserApi,        // Retrofit (returns List<UserDto>)
+    private val dao: UserDao,        // Room (stores UserEntity)
 ) : UserRepository {
 
-    // UI always reads from the DB — the single source of truth:
-    override fun observeUsers(): Flow<List<User>> = dao.observeAll()
+    // UI always reads from the DB — mapped to clean Domain models:
+    override fun observeUsers(): Flow<List<User>> =
+        dao.observeAll().map { entities -> entities.map { it.toDomain() } }
 
     override suspend fun refresh() {
-        val fresh = api.getUsers()   // network
-        dao.upsertAll(fresh)         // write-through cache → Flow re-emits to UI
+        val freshDtos = api.getUsers()                       // 1. fetch network DTOs
+        dao.upsertAll(freshDtos.map { it.toEntity() })       // 2. map + upsert → Room Flow re-emits
     }
 }
 ```
@@ -858,20 +1053,20 @@ The network's only job is to *update* that database.
 
 ```mermaid
 flowchart TD
-    UI[ViewModel / UI] -->|"observes ONLY this"| DB[(Room — single source of truth)]
+    UI["ViewModel / UI"] -->|"observes ONLY this"| DB[("Room — single source of truth")]
     DB -->|"Flow emits on every change"| UI
-    R[Repository.refresh] -->|1. fetch| NET[(Retrofit / server)]
-    NET -->|2. fresh DTOs| R
-    R -->|3. map + upsert| DB
-    DB -.->|4. Flow auto-emits| UI
+    R["Repository.refresh"] -->|"1. fetch"| NET[("Retrofit / server")]
+    NET -->|"2. fresh DTOs"| R
+    R -->|"3. map + upsert"| DB
+    DB -.->|"4. Flow auto-emits"| UI
 ```
 
 **The flow, step by step:**
 1. The screen opens and observes `dao.observeAll()` → shows **cached data instantly**,
    even with no network.
 2. In parallel, `refresh()` calls the API.
-3. Fresh data is mapped and **written to Room**.
-4. Room's `Flow` emits automatically → the UI updates. **Nobody called the UI.**
+3. Fresh DTOs are mapped to entities (`toEntity()`) and **written to Room** (`upsertAll`).
+4. Room's `Flow` emits automatically → mapped via `toDomain()` → the UI updates. **Nobody called the UI.**
 
 **Why "the DB is the source of truth" matters:**
 
@@ -885,17 +1080,6 @@ flowchart TD
 > ⚠️ **Two honest caveats:** the cache can be **empty on first launch** (so still
 > design an empty state), and `refresh()` **doesn't call itself** — something has to
 > launch it (screen start, pull‑to‑refresh, or a WorkManager sync).
-
-```kotlin
-class DefaultUserRepository(private val api: UserApi, private val dao: UserDao) {
-    fun observeUsers(): Flow<List<User>> = dao.observeAll()   // UI reads HERE only
-
-    suspend fun refresh() {
-        val fresh = api.getUsers()   // network
-        dao.upsertAll(fresh)         // write-through → Flow re-emits → UI updates
-    }
-}
-```
 
 ### ✅ When to use / 🚫 When to avoid
 - ✅ **Any app that touches network or a database** (i.e. most apps). Essential for
@@ -930,6 +1114,8 @@ class DefaultUserRepository(private val api: UserApi, private val dao: UserDao) 
 
 ## Use Case (Interactor)
 
+> **Stage 5b — Use Case (Stage 5: Repository / Use Case / Mapper / Clean Architecture):** Repositories hide *where* data comes from, but what happens when two different screens (`HomeViewModel` and `SearchViewModel`) both need the same business rule—such as *"fetch articles from `NewsRepository`, filter out topics blocked in `SettingsRepository`, and sort pinned items first"*? Putting that rule inside `HomeViewModel` forces you to copy-paste it into `SearchViewModel`. A **Use Case** extracts that single business rule into a reusable, pure-Kotlin class between the ViewModels and Repositories.
+
 ### In one line
 A class that encapsulates **one specific piece of business logic** (one action), sitting
 between the ViewModel and Repositories — the heart of the **Domain layer**.
@@ -938,6 +1124,11 @@ between the ViewModel and Repositories — the heart of the **Domain layer**.
 A **single recipe card.** "Make an omelette" is one card with one job. Multiple cooks
 (ViewModels) can follow the same card, and the card doesn't care which shop the eggs
 came from (Repository). One card = one action = easy to test and reuse.
+
+### How it works
+When logic is complex or **reused across ViewModels**, extract it into a Use Case like
+`GetVisibleNewsUseCase`. It's optional — add it only when a ViewModel gets too busy or
+logic is shared. Often exposes a single `operator fun invoke()`.
 
 ### UML
 
@@ -949,10 +1140,14 @@ classDiagram
     class GetVisibleNewsUseCase {
         -newsRepo NewsRepository
         -settingsRepo SettingsRepository
-        +invoke() Flow~List~News~~
+        +invoke() Flow~NewsList~
     }
-    class NewsRepository { <<interface>> }
-    class SettingsRepository { <<interface>> }
+    class NewsRepository {
+        <<interface>>
+    }
+    class SettingsRepository {
+        <<interface>>
+    }
 
     NewsViewModel --> GetVisibleNewsUseCase : invokes
     GetVisibleNewsUseCase --> NewsRepository
@@ -966,14 +1161,36 @@ ViewModel and be duplicated in every screen that needs it.
 | Box | Who it is |
 |-----|-----------|
 | **NewsViewModel** | UI state only — it just *invokes* the use case. |
-| **GetVisibleNewsUseCase** | One business rule: *"news, minus blocked topics."* |
+| **GetVisibleNewsUseCase** | One business rule: *"news, minus blocked topics, pinned first."* |
 | **NewsRepository / SettingsRepository** | Two data sources it combines. |
 
 **Why not put this in the ViewModel?** Because the moment a *second* screen needs
-"visible news", you'd copy the filtering logic — and the two copies would drift. The
-use case is the single home for that rule.
+"visible news", you'd copy the filtering and sorting logic — and the two copies would
+drift. The use case is the single home for that rule.
 
 **One sentence:** *one class, one business action, reusable by any ViewModel.*
+
+### Kotlin example
+
+```kotlin
+class GetVisibleNewsUseCase(
+    private val newsRepo: NewsRepository,
+    private val settingsRepo: SettingsRepository,
+) {
+    // Combine two repositories' business logic in one reusable place:
+    operator fun invoke(): Flow<List<News>> =
+        combine(newsRepo.observe(), settingsRepo.blockedTopics()) { news, blocked ->
+            news.filterNot { it.topic in blocked }
+                .sortedByDescending { it.isPinned }
+        }
+}
+
+// Called like a function:
+class NewsViewModel(getNews: GetVisibleNewsUseCase) : ViewModel() {
+    val news: StateFlow<List<News>> = getNews()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+}
+```
 
 ### 🧩 How each Android piece maps onto the pattern
 
@@ -992,31 +1209,6 @@ use case is the single home for that rule.
 or is **reused by more than one ViewModel**. One that just forwards a single
 repository call is pure ceremony — skip it.
 
-### How it works
-When logic is complex or **reused across ViewModels**, extract it into a Use Case like
-`GetTrendingNewsUseCase`. It's optional — add it only when a ViewModel gets too busy or
-logic is shared. Often exposes a single `operator fun invoke()`.
-
-### Kotlin example
-
-```kotlin
-class GetVisibleNewsUseCase(
-    private val newsRepo: NewsRepository,
-    private val settingsRepo: SettingsRepository,
-) {
-    // Combine two repositories' business logic in one reusable place:
-    operator fun invoke(): Flow<List<News>> =
-        combine(newsRepo.observe(), settingsRepo.blockedTopics()) { news, blocked ->
-            news.filterNot { it.topic in blocked }
-        }
-}
-
-// Called like a function:
-class NewsViewModel(private val getNews: GetVisibleNewsUseCase) : ViewModel() {
-    val news = getNews().stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
-}
-```
-
 ### ✅ When to use / 🚫 When to avoid
 - ✅ Logic is **reused** by multiple ViewModels, or a ViewModel is doing too much.
 - 🚫 Simple apps — a ViewModel calling a Repository directly is fine. Don't add a
@@ -1029,13 +1221,9 @@ class NewsViewModel(private val getNews: GetVisibleNewsUseCase) : ViewModel() {
 | Thin, focused ViewModels | Pass‑through use cases add noise |
 | Very easy to unit‑test | Extra layer for simple apps |
 
-### 📱 In Android
-- Google's optional **Domain layer**. Common in large, multi‑module apps and Clean
-  Architecture codebases. Named `...UseCase` or `...Interactor`.
-
 ### 📱 In Android / libraries
-1. ✅ **Google's Domain layer** — `GetXUseCase` classes with a single
-   `operator fun invoke()`, injected into ViewModels via Hilt.
+1. ✅ **Google's optional Domain layer** — `GetXUseCase` (or `...Interactor`) classes
+   with a single `operator fun invoke()`, injected into ViewModels via Hilt.
 2. ✅ ***Now in Android*** — e.g. `GetFollowableTopicsUseCase`, combining several
    repositories into one stream.
 3. ✅ **Combining repositories** — `combine(newsRepo.observe(), settingsRepo.x())`
@@ -1054,6 +1242,8 @@ class NewsViewModel(private val getNews: GetVisibleNewsUseCase) : ViewModel() {
 ---
 
 ## Mapper (Data Mapper)
+
+> **Stage 5c — Mapper (Stage 5: Repository / Use Case / Mapper / Clean Architecture):** Now that you have Data (`Room`/`Retrofit`), Domain (`UseCases`), and UI (`ViewModel`/`Compose`), what data class passes between them? If you pass the Retrofit `UserDto` all the way to Compose, a backend engineer renaming a JSON field from `full_name` to `display_name` breaks 15 UI files, and nullable server quirks (`age: Int? = null`) pollute every screen. **Mappers** stand at each border and translate between layer-specific shapes.
 
 ### In one line
 A small, dedicated function/class that **converts a model from one layer's shape to
@@ -1088,6 +1278,17 @@ classDiagram
     Mappers ..> UserUiModel : produces
 ```
 
+### 🤔 The diagram in plain English
+| Box | Who it is |
+|-----|-----------|
+| **UserDto** | The **network** shape — `snake_case`, everything nullable. |
+| **User** | The **domain** shape — clean, non‑null, what your logic wants. |
+| **UserUiModel** | The **display** shape — pre‑formatted strings. |
+| **Mappers** | The small functions converting between them at each border. |
+
+**The mappers are the seams.** Without them, a backend renaming `full_name` would
+break your Compose code. With them, exactly **one function** changes.
+
 ### 🧩 How each Android piece maps onto the pattern
 
 | Boundary | From → To | Typical implementation |
@@ -1107,17 +1308,6 @@ missing a mapper.
 
 ### Why bother with 2–3 models for "the same" thing?
 
-### 🤔 The diagram in plain English
-| Box | Who it is |
-|-----|-----------|
-| **UserDto** | The **network** shape — `snake_case`, everything nullable. |
-| **User** | The **domain** shape — clean, non‑null, what your logic wants. |
-| **UserUiModel** | The **display** shape — pre‑formatted strings. |
-| **Mappers** | The small functions converting between them at each border. |
-
-**The mappers are the seams.** Without them, a backend renaming `full_name` would
-break your Compose code. With them, exactly **one function** changes.
-
 Because each layer has different needs:
 - **DTO** (data layer) matches the JSON/DB exactly — nullable fields, snake_case,
   server quirks.
@@ -1126,21 +1316,82 @@ Because each layer has different needs:
 
 Coupling them means a server rename breaks your UI. **Mappers** are the seams.
 
+### 🔍 Concrete Data-Shape Trace: One Record Across All Four Borders
+
+Follow a single customer record from the raw server JSON payload all the way to the Compose screen:
+
+| Stage / Layer | Model Class & Annotations | Exact Field Values for Record `#42` | Mapper Function Executed | Why This Shape Exists (Forcing Constraint) |
+|---|---|---|---|---|
+| **1 · Network Wire (JSON → DTO)** | `UserDto`<br>`@Serializable` / `@JsonClass` | `user_id = "u_42"`<br>`full_name = "  Ada Lovelace  "`<br>`age = null`<br>`balance_paise = 129_900L` | `UserDto.toEntity()` *(inside `Repository.refresh()`)* | Must match backend JSON contract 1:1 (`snake_case`, nullable fields when server omits keys) so deserialization never crashes. |
+| **2 · Local Database (Room Entity)** | `UserEntity`<br>`@Entity(tableName = "users")` | `@PrimaryKey id = "u_42"`<br>`name = "Ada Lovelace"` *(trimmed)*<br>`age = 0` *(defaulted)*<br>`balancePaise = 129_900L`<br>`syncedAtEpochMs = 1763392000000L` | `UserEntity.toDomain()` *(inside `dao.observeAll().map { ... }`)* | Needs SQLite primary keys, indices, column types, and local cache metadata (`syncedAtEpochMs`) that business logic shouldn't care about. |
+| **3 · Domain Layer (Business Model)** | `User`<br>*(pure Kotlin — zero annotations)* | `id = "u_42"`<br>`name = "Ada Lovelace"`<br>`age = 0`<br>`balancePaise = 129_900L` | `User.toUiModel()` *(inside `ViewModel`)* | Pure, non-null domain invariants (money kept in integer minor units `balancePaise: Long` — never `Double` for currency!) so Use Cases can run exact math and filtering rules without Android imports. |
+| **4 · UI Layer (Screen Model)** | `UserUiModel`<br>`@Immutable` (Compose-stable) | `id = "u_42"`<br>`displayName = "Ada Lovelace"`<br>`formattedBalance = "₹1,299.00"` | Rendered directly by `@Composable fun UserRow(model: UserUiModel)` | Pre-formatted, locale-aware strings so Compose never runs heavy currency formatting on every frame recomposition. |
+
 ### Kotlin example
 
 ```kotlin
-// Data layer (matches JSON):
-data class UserDto(val user_id: String?, val full_name: String?, val age: Int?)
-
-// Domain layer (clean):
-data class User(val id: String, val name: String, val age: Int)
-
-// Mapper: one obvious place for the conversion + null handling:
-fun UserDto.toDomain() = User(
-    id = user_id.orEmpty(),
-    name = full_name?.trim().orEmpty(),
-    age = age ?: 0,
+// 1. Network Wire (matches JSON):
+data class UserDto(
+    val user_id: String?,
+    val full_name: String?,
+    val age: Int?,
+    val balance_paise: Long?,
 )
+
+// 2. Local Database (Room table):
+@Entity(tableName = "users")
+data class UserEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val age: Int,
+    val balancePaise: Long,
+    val syncedAtEpochMs: Long,
+)
+
+// 3. Domain Layer (pure Kotlin; money in integer minor units, NEVER Double!):
+data class User(
+    val id: String,
+    val name: String,
+    val age: Int,
+    val balancePaise: Long,
+)
+
+// 4. UI Layer (pre-formatted display strings):
+@Immutable
+data class UserUiModel(
+    val id: String,
+    val displayName: String,
+    val formattedBalance: String,
+)
+
+// Boundary mappers — one explicit function per border:
+fun UserDto.toEntity(syncedAtEpochMs: Long = System.currentTimeMillis()): UserEntity {
+    val validId = requireNotNull(user_id).also { require(it.isNotBlank()) { "Missing primary key user_id" } }
+    return UserEntity(
+        id = validId,
+        name = full_name?.trim().orEmpty(),
+        age = age ?: 0,
+        balancePaise = balance_paise ?: 0L,
+        syncedAtEpochMs = syncedAtEpochMs,
+    )
+}
+
+fun UserEntity.toDomain(): User = User(
+    id = id,
+    name = name,
+    age = age,
+    balancePaise = balancePaise,
+)
+
+fun User.toUiModel(): UserUiModel {
+    val rupees = balancePaise / 100
+    val paise = (balancePaise % 100).let { if (it < 0) -it else it }
+    return UserUiModel(
+        id = id,
+        displayName = name,
+        formattedBalance = "₹%,d.%02d".format(java.util.Locale("en", "IN"), rupees, paise),
+    )
+}
 ```
 
 ### ✅ When to use / 🚫 When to avoid
@@ -1173,6 +1424,8 @@ fun UserDto.toDomain() = User(
 
 ## Clean Architecture
 
+> **Stage 5d — Clean Architecture (Stage 5: Repository / Use Case / Mapper / Clean Architecture):** Once you have ViewModels (MVVM/MVI), Use Cases, Repositories, and Mappers, how do you stop a rushed developer from importing a Room `@Entity` directly inside a Compose screen or importing `android.content.Context` inside a Use Case? **Clean Architecture** arranges all of these patterns into concentric rings governed by a single compiler-enforced law: **all source-code dependencies point inward toward the Domain layer.**
+
 ### In one line
 Organize the whole app into **concentric layers** where dependencies point **inward** —
 inner layers (business rules) know nothing about outer layers (UI, frameworks, DB).
@@ -1185,19 +1438,23 @@ the core. Crucially, the core doesn't know the shells exist.
 
 ### The dependency rule (the whole idea)
 
+Source-code dependencies may only point **inward**: outer layers (`Presentation` and `Data`) are allowed to depend on inner layers (`Domain`), but the `Domain` layer must never import or know anything about outer layers (no Android SDK, no Room, no Retrofit). Whenever `Domain` needs data from the outside world, it defines a Kotlin `interface` (a **Port**) inside `Domain`, and the outer `Data` layer provides the concrete class that implements it (Dependency Inversion).
+
+### UML
+
 ```mermaid
 flowchart TD
     subgraph Presentation["🟦 Presentation (UI) — knows Android"]
-        UI[Activity / Compose / ViewModel]
+        UI["Activity / Compose / ViewModel"]
     end
     subgraph Domain["🟩 Domain (pure Kotlin — NO Android imports)"]
-        UC[Use Cases]
-        E[Entities / Models]
+        UC["Use Cases"]
+        E["Domain Models (Uncle Bob's 'Entities' — NOT Room @Entity!)"]
         PORT["UserRepository<br/>(interface = the PORT)"]
     end
     subgraph Data["🟨 Data — knows Room, Retrofit"]
-        IMPL[DefaultUserRepository]
-        DS[Room / Retrofit / DataStore]
+        IMPL["DefaultUserRepository"]
+        DS["Room / Retrofit / DataStore"]
     end
     UI --> UC
     UC --> E
@@ -1206,17 +1463,12 @@ flowchart TD
     IMPL --> DS
 ```
 
-> 🔑 **The trick that makes it "clean":** the interface (`UserRepository`) lives in
-> **Domain**, but the class that implements it lives in **Data**. So the arrow from
-> Data points **inward**, even though data flows outward. That inversion is
-> [DIP](02-solid-principles.md#d--dependency-inversion-principle-dip) doing the work.
-
 ### 🤔 The diagram in plain English
 | Layer | Who it is | Allowed to know |
 |-------|-----------|-----------------|
 | 🟦 **Presentation** | Activities, Composables, ViewModels | Domain only |
-| 🟩 **Domain** | Entities, use cases, **repository interfaces** | **nothing** — pure Kotlin |
-| 🟨 **Data** | Room, Retrofit, repository *implementations* | Domain only |
+| 🟩 **Domain** | Domain Models (Uncle Bob's "Entities" — pure Kotlin business objects, **not** Room `@Entity` database rows!), use cases, **repository interfaces** | **nothing** — pure Kotlin |
+| 🟨 **Data** | Room `@Entity` rows, Retrofit DTOs, repository *implementations* | Domain only |
 
 **Read every arrow — they all point inward (toward Domain), never outward.** That one
 rule is the whole architecture:
@@ -1227,6 +1479,11 @@ rule is the whole architecture:
 **The payoff in one sentence:** *your business rules don't know Android exists, so
 they can't break when Android changes* — and they test in milliseconds with plain
 JUnit.
+
+> 🔑 **The trick that makes it "clean":** the interface (`UserRepository`) lives in
+> **Domain**, but the class that implements it lives in **Data**. So the arrow from
+> Data points **inward**, even though data flows outward. That inversion is
+> [DIP](02-solid-principles.md#d--dependency-inversion-principle-dip) doing the work.
 
 ### 🧩 How each Android piece maps onto the pattern
 
@@ -1295,8 +1552,7 @@ dependencies {
 
 **Two concrete wins this buys you:**
 1. **Domain tests are plain JUnit** — milliseconds, no emulator, no Robolectric.
-2. **Swapping Retrofit for Ktor** touches only `:core:network` — Domain and
-   Presentation don't even recompile against a changed API.
+2. **Swapping Retrofit for Ktor** touches only `:core:network` (and `:core:data` if network types weren't abstracted behind a `RemoteDataSource`) — Domain and Presentation don't even recompile against a changed HTTP client.
 
 - **Domain** is pure Kotlin — no Android imports, no Room/Retrofit. It defines
   entities, use cases, and **repository interfaces**.
@@ -1344,15 +1600,15 @@ dependencies {
 
 ```mermaid
 flowchart TD
-    A[Building an Android app] --> B{App size / complexity?}
-    B -->|Tiny demo / learning| C[MVVM - keep it simple]
-    B -->|Typical production app| D[MVVM + Repository ✅ recommended]
-    B -->|Complex screens, big team| E[MVI + Repository + Use Cases]
-    B -->|Very large, multi-module| F[Clean Architecture + MVVM/MVI]
-    G[Legacy View-based code] --> H[MVP if already there; migrate to MVVM]
+    A["Building an Android app"] --> B{"App size / complexity?"}
+    B -->|"Tiny demo / learning"| C["MVVM - keep it simple"]
+    B -->|"Typical production app"| D["MVVM + Repository ✅ recommended"]
+    B -->|"Complex screens, big team"| E["MVI + Repository + Use Cases"]
+    B -->|"Very large, multi-module"| F["Clean Architecture + MVVM/MVI"]
+    G["Legacy View-based code"] --> H["MVP if already there — migrate to MVVM"]
 ```
 
-**TL;DR for 90% of apps:** **MVVM + Repository**, split into **UI / Data** layers,
+**TL;DR for most production apps:** **MVVM + Repository**, split into **UI / Data** layers,
 wired with **Hilt**, using **StateFlow/Compose**. Add an optional **Domain** layer,
 **Use Cases**, and full **Clean Architecture / MVI** only when complexity demands it.
 

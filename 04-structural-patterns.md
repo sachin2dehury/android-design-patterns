@@ -1,8 +1,7 @@
 # 04 · Structural Patterns
 
-> **Structural patterns** are about **how objects are composed and connected** —
-> fitting classes and objects together into larger structures while keeping them
-> flexible and efficient.
+> **Structural patterns are not "seven different ways to wrap a class" — they are how you *translate, layer, simplify, share, or guard* boundaries between objects when you cannot modify their source code or afford a subclass explosion.**
+> Four of these patterns (**Adapter, Decorator, Facade, Proxy**) literally wrap one object inside another, which is why beginners mix them up constantly. Once you stop looking at their class diagrams and start asking **"What happens to the interface, and why is the wrapper standing there?"**, every single Android SDK wrapper — from `ContextThemeWrapper` to Retrofit's dynamic proxy — becomes unmistakable.
 
 **In this chapter:**
 [Adapter](#adapter) ·
@@ -15,16 +14,60 @@
 
 ---
 
+### 🗣️ Plain-English Jargon Translator
+
+Pin down the vocabulary that makes structural patterns click on the first read:
+
+| Term | Plain-English meaning | Not the same as / Why the distinction matters |
+|---|---|---|
+| **Target vs. Adaptee** | **Target** is the interface your code *wants* to call; **Adaptee** is the incompatible legacy/third-party class you already have. | **Adapter** sits in between: it implements `Target` on the outside and calls `Adaptee` on the inside. |
+| **Wrapper Intent (The Big 4)** | Wrapping an object to **translate** its interface (`Adapter`), **add stackable behavior** on the same interface (`Decorator`), **simplify** many classes behind one new door (`Facade`), or **control/delay access** on the same interface (`Proxy`). | Two wrappers can look identical in code (`class Foo(private val inner: Bar)`); only **what changes across the boundary** tells you which pattern it is. |
+| **Combinatorial Class Explosion (`m × n`)** | When a class varies along two independent dimensions (e.g., 3 `Shape`s (`Circle`, `Square`, `Triangle`) × 3 `Renderer`s (`OpenGL`, `Vulkan`, `Skia`)) and inheritance forces you to write `3 × 3 = 9` subclasses. | **Bridge** replaces inheritance with composition (`Shape` *has-a* `Renderer`), shrinking `m × n` classes to `m + n` (`3 + 3 = 6`). |
+| **Leaf vs. Composite Node** | In a tree (`View` hierarchy), a **Leaf** (`TextView`) has no children, while a **Composite** (`LinearLayout`) holds children *and* implements the exact same base `View` contract. | A container that does **not** share its children's interface (e.g., `Menu` vs `MenuItem`) is just a container, not the **Composite** pattern. |
+| **Intrinsic vs. Extrinsic State** | **Intrinsic** state is heavy, immutable data shared across all users (`Drawable.ConstantState` bitmap); **Extrinsic** state is lightweight, per-instance data passed in from outside (`bounds`, `(x, y)` coordinates). | **Flyweight** shares **immutable** intrinsic state across many callers at once; **Object Pool** (Ch. 03) lends out **mutable** instances to one caller at a time. |
+| **Dynamic Proxy vs. Stub** | In Android IPC / networking, a **Proxy** (`Stub.Proxy`, Retrofit's proxy) lives on the **caller/client side** and packages method calls into network/Binder requests; a **Stub** lives on the **server/service side** and unpacks them. | Tutorials routinely reverse "Proxy" and "Stub" in AIDL — remember: **your client holds the Proxy; the remote Service extends the Stub**. |
+
+> 🧠 **Reframe:** Whenever you see a class holding a reference to another object, ask two questions: **1. Does the outer interface change or stay the same?** **2. Is it connecting incompatible APIs, stacking features, hiding a messy subsystem, or gating access?**
+
+### 🧭 Quick Pattern Picker — Which Structural Pattern Is This?
+
+| Pattern | Outer Interface vs. Inner | Number of Wrapped Objects | Primary Intent (Why it exists) | Canonical Android Example |
+|---|---|---|---|---|
+| **[Adapter](#adapter)** | **Changes** (`Target` ≠ `Adaptee`) | 1 (or 1 data source) | **Translate** an incompatible API so existing client code can call it | `InputStreamReader` (`InputStream` → `Reader`), `RecyclerView.Adapter` (≈) |
+| **[Bridge](#bridge)** | **Splits** into Abstraction + Implementor | 1 implementor reference | **Decouple two hierarchies** so `m × n` subclasses become `m + n` | JDBC API vs Driver, `WorkManager` API vs `JobScheduler`/`AlarmManager` (≈) |
+| **[Composite](#composite)** | **Same** (`Composite` *is-a* `Component`) | `0..N` children (`List<Component>`) | **Treat a single item and a recursive tree of items uniformly** | `View` (leaf) & `ViewGroup` (composite), `AnimatorSet` |
+| **[Decorator](#decorator)** | **Same** (`Decorator` *is-a* `Component`) | 1 (stackable like onion layers) | **Add behavior dynamically** at runtime without subclassing | `ContextWrapper` / `ContextThemeWrapper`, `BufferedInputStream` |
+| **[Facade](#facade)** | **Brand-new, simpler** interface | Many subsystem classes | **Hide a complex subsystem** behind one friendly entry point | `Glide.with(ctx).load(url).into(view)`, `*Compat` helpers |
+| **[Flyweight](#flyweight)** | Shared immutable object | Pool of shared instances | **Save RAM** by sharing immutable intrinsic state across thousands of callers | `Drawable.ConstantState`, `Integer.valueOf()` (−128..127) |
+| **[Proxy](#proxy)** | **Same** (`Proxy` *is-a* `Subject`) | 1 (often created lazily or remotely) | **Control access** (lazy init, IPC marshalling, HTTP generation, permissions) | Retrofit `create()` dynamic proxy, AIDL `Stub.Proxy`, Kotlin `by lazy` |
+
+---
+
 ## Adapter
 
 ### In one line
 Make two **incompatible interfaces work together** by wrapping one in an adapter
 that speaks the other's language.
 
-### Real‑world analogy
-A **travel power plug adapter.** Your laptop's plug doesn't fit the wall socket in
-another country. The adapter sits in between and translates one shape into the
-other. Neither the laptop nor the socket changes.
+### 🌍 Real‑world analogy
+> A **travel power plug adapter.** Your laptop's plug doesn't fit the wall socket in
+> another country. The adapter sits in between and translates one shape into the
+> other. Neither the laptop nor the socket changes.
+
+### Why it exists (The Android forcing constraint & problem)
+- **The forcing constraint:** Your domain/UI code expects a clean **Target** interface (`JsonSource`, `Reader`, or bindable `ViewHolder` rows), but the data lives inside a third-party SDK, legacy class, or raw byte stream (**Adaptee**) whose source code you cannot edit. If you put conversion `if/else` or XML/byte parsing directly inside your `ViewModel` or `Activity`, every screen gets polluted with third-party specifics.
+- **The invariant:** **The client interacts exclusively with the `Target` interface; the `Adapter` implements `Target` and translates every call into the equivalent operation(s) on the wrapped `Adaptee` without modifying either side.**
+
+```kotlin
+// fragment
+// 🔴 Naive: caller is forced to know about LegacyXmlData and parse XML inline everywhere
+val rawXml = legacyXmlData.asXmlString()
+val jsonText = "{ \"raw\": \"$rawXml\" }" // leaked into business logic!
+
+// 🟢 Adapter: caller only knows JsonSource; XmlToJsonAdapter translates behind the scenes
+val source: JsonSource = XmlToJsonAdapter(legacyXmlData)
+val jsonText = source.toJson()
+```
 
 ### UML
 
@@ -58,6 +101,34 @@ classDiagram
 implements Target, and inside, it converts that into `specificRequest()` on the
 Adaptee.* The Client never learns the Adaptee exists.
 
+### 💻 Kotlin example
+
+```kotlin
+// The interface our app expects (Target):
+interface JsonSource { fun toJson(): String }
+
+// A third-party class we can't modify, with a different API (Adaptee):
+class LegacyXmlData(val xml: String) {
+    fun asXmlString(): String = xml
+}
+
+// Adapter bridges the two:
+class XmlToJsonAdapter(private val legacy: LegacyXmlData) : JsonSource {
+    override fun toJson(): String = convert(legacy.asXmlString())
+    private fun convert(xml: String) = "{ \"raw\": \"$xml\" }"  // pretend conversion
+}
+
+val source: JsonSource = XmlToJsonAdapter(LegacyXmlData("<user/>"))
+println(source.toJson())
+```
+
+### 🔍 Step-by-step dry run / state trace (`XmlToJsonAdapter`)
+
+| Step | Caller Action | Who Receives the Call (`Target`) | What the `Adapter` Does Internally | Call Forwarded to `Adaptee` | Output Returned to Caller |
+|---:|---|---|---|---|---|
+| 1 | `val source: JsonSource = XmlToJsonAdapter(LegacyXmlData("<user/>"))` | `XmlToJsonAdapter` | Stores reference to `LegacyXmlData("<user/>")` | *(none yet)* | `JsonSource` reference |
+| 2 | `source.toJson()` | `XmlToJsonAdapter.toJson()` | Calls `legacy.asXmlString()`, then runs `convert("<user/>")` | `legacy.asXmlString()` → `"<user/>"` | `"{ \"raw\": \"<user/>\" }"` |
+
 ### 🔍 How Android really does it — `InputStreamReader`
 
 Reading a text file gives you **bytes**, but you want **characters**.
@@ -90,13 +161,15 @@ classDiagram
 
 **The flow, step by step:**
 1. Your code wants characters → it calls `reader.read()` (the **Target** API).
-2. `InputStreamReader` (the **Adapter**) receives that call.
-3. Internally it reads **bytes** from the wrapped `FileInputStream` (the **Adaptee**),
-   buffering as needed.
-4. It feeds those bytes through a `CharsetDecoder` (e.g. UTF‑8) — **this decoding is
-   the actual "adaptation"**. One character may need several bytes, so the decoder
-   works incrementally.
-5. It hands your code back a character (as an `int`).
+2. `InputStreamReader` (the **Adapter**) receives that call and delegates to its internal `StreamDecoder`.
+3. Internally `StreamDecoder` refills an ~8 KB byte buffer from the wrapped `FileInputStream` (the **Adaptee**).
+4. It decodes those UTF‑8 bytes into UTF‑16 `char`s via `CharsetDecoder` — **this decoding is
+   the actual "adaptation"**.
+5. It hands your code back a decoded UTF‑16 character code unit (as an `int`).
+
+| Step | Caller Action | Target (`Reader`) | Inside `InputStreamReader` (`StreamDecoder`) | Adaptee (`FileInputStream`) | Output Returned |
+|---:|---|---|---|---|---|
+| 1 | `reader.read()` on `InputStreamReader(fileStream, UTF_8)` | `Reader.read()` (wants a UTF-16 `char`) | `StreamDecoder` refills its ~8 KB byte buffer from `fileStream` and decodes UTF-8 bytes into UTF-16 `char`s | `fileStream.read(byteBuffer)` (reads raw bytes) | Decoded UTF-16 character code unit (`int`) |
 
 ```kotlin
 val reader = InputStreamReader(FileInputStream("a.txt"), Charsets.UTF_8)
@@ -140,26 +213,27 @@ questions — *"how many?"*, *"make me a row"*, *"put item 5 into this row"*. Yo
 > views**, so it's really "adapter + factory + binder". The *spirit* matches (data →
 > views), the strict structure doesn't.
 
-### Kotlin example
+### 🧩 How each Android example maps onto the pattern
 
-```kotlin
-// The interface our app expects:
-interface JsonSource { fun toJson(): String }
+This is the table to read if you're wondering *"why is that an Adapter?"* — every row
+fills in the same three roles from the UML:
 
-// A third-party class we can't modify, with a different API:
-class LegacyXmlData(val xml: String) {
-    fun asXmlString(): String = xml
-}
+| Android API | **Target** (what the client wants) | **Adaptee** (what already exists) | The actual translation |
+|---|---|---|---|
+| `InputStreamReader` | `Reader` — characters | `InputStream` — bytes | charset decoding (UTF‑8 → chars) |
+| `Arrays.asList(arr)` | `List<T>` | `T[]` array | index lookups → array slots |
+| `RecyclerView.Adapter` | "rows RecyclerView can show" | your `List<User>` | position → bound `ViewHolder` |
+| Retrofit `CallAdapter.Factory` | `Call<T>` / `CompletableFuture<T>` / `Observable<T>` | Retrofit's `Call<T>` | callback → target async type *(Kotlin `suspend` functions are handled natively by Retrofit; `Flow` requires a custom adapter)* |
+| Room `@TypeConverter` | a DB primitive (`Long`) | your `LocalDate` | object ↔ storable value |
+| `WindowInsetsCompat` | one modern inset API | different per‑API‑level insets | version branching hidden |
 
-// Adapter bridges the two:
-class XmlToJsonAdapter(private val legacy: LegacyXmlData) : JsonSource {
-    override fun toJson(): String = convert(legacy.asXmlString())
-    private fun convert(xml: String) = "{ \"raw\": \"$xml\" }"  // pretend conversion
-}
+**The test for any row:** if you can name a *Target* and an *Adaptee* that existed
+**independently** and something in the middle translating between them, it's an
+Adapter.
 
-val source: JsonSource = XmlToJsonAdapter(LegacyXmlData("<user/>"))
-println(source.toJson())
-```
+### 🔀 Commonly confused with
+Adapter (change an interface to what a client expects) vs **Decorator** (same
+interface, add behavior) vs **Facade** (a new, simpler interface over a subsystem).
 
 ### ✅ When to use
 - You want to use an existing class but its interface doesn't match what you need.
@@ -176,24 +250,6 @@ println(source.toJson())
 | Reuse incompatible code | Extra layer / class |
 | Separates conversion from business logic | Too many adapters = confusing |
 | Single Responsibility & Open/Closed | Slight indirection cost |
-
-### 🧩 How each Android example maps onto the pattern
-
-This is the table to read if you're wondering *"why is that an Adapter?"* — every row
-fills in the same three roles from the UML:
-
-| Android API | **Target** (what the client wants) | **Adaptee** (what already exists) | The actual translation |
-|---|---|---|---|
-| `InputStreamReader` | `Reader` — characters | `InputStream` — bytes | charset decoding (UTF‑8 → chars) |
-| `Arrays.asList(arr)` | `List<T>` | `T[]` array | index lookups → array slots |
-| `RecyclerView.Adapter` | "rows RecyclerView can show" | your `List<User>` | position → bound `ViewHolder` |
-| Retrofit `CallAdapter` | `Single` / `CompletableFuture` / `Flow` | Retrofit's `Call<T>` | callback → your async type *(coroutines need no adapter — just `suspend fun`)* |
-| Room `@TypeConverter` | a DB primitive (`Long`) | your `LocalDate` | object ↔ storable value |
-| `WindowInsetsCompat` | one modern inset API | different per‑API‑level insets | version branching hidden |
-
-**The test for any row:** if you can name a *Target* and an *Adaptee* that existed
-**independently** and something in the middle translating between them, it's an
-Adapter.
 
 ### 📱 In Android / libraries — *another everyday pattern*
 1. ✅ **`java.io.InputStreamReader`** — adapts a byte `InputStream` to a char
@@ -219,13 +275,14 @@ Adapter.
    sides. That's a **Decorator/Proxy**, not an Adapter (an Adapter must bridge *two
    different* interfaces).
 
-### 🔀 Commonly confused with
-Adapter (change an interface to what a client expects) vs **Decorator** (same
-interface, add behavior) vs **Facade** (a new, simpler interface over a subsystem).
+### Kotlin shortcut
+For a one-method adaptation or data transformation, a **Kotlin extension function** (`fun LegacyXmlData.toJsonSource(): JsonSource`) or `map { }` eliminates the need for a dedicated wrapper class when only data conversion is needed.
 
 ### 📚 Learn more
 - refactoring.guru: <https://refactoring.guru/design-patterns/adapter>
 - RecyclerView.Adapter: <https://developer.android.com/reference/androidx/recyclerview/widget/RecyclerView.Adapter>
+
+> ➡️ **Curiosity Bridge:** Adapter fixes a mismatch *after* two incompatible interfaces already exist. What if you are designing a system *upfront* that varies across **two independent axes** (e.g., `Shape` × `Renderer`, or `WorkRequest` × OS background scheduler) and you want to prevent an `m × n` subclass explosion before it starts? That is **Bridge**.
 
 ---
 
@@ -235,17 +292,20 @@ interface, add behavior) vs **Facade** (a new, simpler interface over a subsyste
 **Split a big class into two independent hierarchies** — an *abstraction* and its
 *implementation* — so they can vary separately.
 
-### Real‑world analogy
-A **TV and its remote.** The remote (abstraction) has buttons: on/off, volume. The
-TV (implementation) does the actual work. You can pair *any* remote with *any* TV
-brand. Neither hierarchy explodes because you don't need a "SonyRemote",
-"SamsungRemote", "SonyAdvancedRemote"… combinatorial mess.
+### 🌍 Real‑world analogy
+> A **TV and its remote.** The remote (abstraction) has buttons: on/off, volume. The
+> TV (implementation) does the actual work. You can pair *any* remote with *any* TV
+> brand. Neither hierarchy explodes because you don't need a "SonyRemote",
+> "SamsungRemote", "SonyAdvancedRemote"… combinatorial mess.
 
-### The problem it fixes (class explosion)
-Without Bridge, every combination of **shape × color** is its own class:
-`RedCircle, BlueCircle, RedSquare, BlueSquare` = **m×n classes**. With Bridge,
-`Shape` *has a* `Color`, so you write `2 shapes + 2 colors` = **m+n classes** and
-combine them at runtime. Fewer classes, more combinations.
+### Why it exists (The Android forcing constraint & problem)
+- **The forcing constraint:** Without Bridge, every combination of **3 Shapes (`Circle`, `Square`, `Triangle`) × 3 Renderers (`OpenGL`, `Vulkan`, `Skia`)** becomes its own subclass: `OpenGLCircle`, `VulkanCircle`, `SkiaCircle`, `OpenGLSquare`… = **`3 × 3 = 9` combination classes**. Adding a 4th renderer costs **3 new classes** without Bridge vs. **1 new class** with Bridge.
+- **The invariant:** **The `Abstraction` hierarchy (`Shape`) holds a reference (`o-->`) to the `Implementor` interface (`Renderer`); adding a new `Shape` requires `1` class and `0` changes to `Renderer`, and adding a new `Renderer` requires `1` class and `0` changes to `Shape` (`3 + 3 = 6` total classes instead of `3 × 3 = 9`).**
+
+| Approach | Classes needed for `3` Shapes (`Circle`, `Square`, `Triangle`) × `3` Renderers (`OpenGL`, `Vulkan`, `Skia`) | Cost of adding a `4th` Renderer |
+|---|---|---|
+| 🔴 **Naive single hierarchy (`OpenGLCircle`, `VulkanCircle`…)** | `3 × 3 = 9` combination classes | Must write **3 new classes** (one per shape) |
+| 🟢 **Bridge (`Shape` *has-a* `Renderer`)** | `3 + 3 = 6` classes | Write **1 new `Renderer` class**; works with all 3 shapes immediately |
 
 ### UML
 
@@ -253,51 +313,67 @@ combine them at runtime. Fewer classes, more combinations.
 classDiagram
     class Shape {
         <<abstract>>
-        #color Color
-        +draw() void
+        #renderer Renderer
+        +draw()* String
     }
-    class Circle
-    class Square
-    class Color {
+    class Circle {
+        +draw() String
+    }
+    class Square {
+        +draw() String
+    }
+    class Renderer {
         <<interface>>
-        +apply() String
+        +renderCircle(radius Float) String
+        +renderSquare(side Float) String
     }
-    class Red
-    class Blue
+    class OpenGLRenderer {
+        +renderCircle(radius Float) String
+        +renderSquare(side Float) String
+    }
+    class VulkanRenderer {
+        +renderCircle(radius Float) String
+        +renderSquare(side Float) String
+    }
 
     Shape <|-- Circle
     Shape <|-- Square
-    Shape o--> Color : bridge (has-a)
-    Color <|.. Red
-    Color <|.. Blue
+    Shape o--> Renderer : bridge (has-a)
+    Renderer <|.. OpenGLRenderer
+    Renderer <|.. VulkanRenderer
 ```
 
-The `o-->` line is **the bridge**: `Shape` *has a* `Color` rather than inheriting it.
+The `o-->` line is **the bridge**: `Shape` *has a* `Renderer` rather than inheriting it.
 
 ### 🤔 The diagram in plain English
 | Box | Who it is |
 |-----|-----------|
-| **Shape** (abstraction) | *What* you're drawing — circle, square. |
-| **Color** (implementation) | *How* it gets painted — red, blue. |
+| **Shape** (abstraction) | *What* you're drawing — `Circle`, `Square`, `Triangle`. |
+| **Renderer** (implementation) | *How* it gets rendered — `OpenGLRenderer`, `VulkanRenderer`, `SkiaRenderer`. |
 | The `o-->` bridge | The one link joining the two hierarchies. |
 
-**The point is what you *don't* see:** there is no `RedCircle` or `BlueSquare` class.
-Two shapes + two colours = **4 classes**, not 4 combination classes — and adding a
-third colour adds **one** class, not three.
+**The point is what you *don't* see:** there is no `OpenGLCircle` or `VulkanSquare` class.
+3 shapes + 3 renderers = **6 classes**, not 9 combination classes — and adding a
+4th renderer adds **1** class, not 3.
 
 **One sentence:** *two things vary independently, so give each its own family tree and
 connect them with a single reference.*
 
-### Kotlin example
+### 💻 Kotlin example
 
 ```kotlin
 // Implementation hierarchy
-interface Renderer { fun renderCircle(radius: Float): String }
-class VectorRenderer : Renderer {
-    override fun renderCircle(r: Float) = "Vector circle r=$r"
+interface Renderer {
+    fun renderCircle(radius: Float): String
+    fun renderSquare(side: Float): String
 }
-class RasterRenderer : Renderer {
-    override fun renderCircle(r: Float) = "Pixels for circle r=$r"
+class OpenGLRenderer : Renderer {
+    override fun renderCircle(radius: Float) = "OpenGL circle r=$radius"
+    override fun renderSquare(side: Float) = "OpenGL square s=$side"
+}
+class VulkanRenderer : Renderer {
+    override fun renderCircle(radius: Float) = "Vulkan circle r=$radius"
+    override fun renderSquare(side: Float) = "Vulkan square s=$side"
 }
 
 // Abstraction hierarchy — bridges to a Renderer
@@ -307,11 +383,27 @@ abstract class Shape(protected val renderer: Renderer) {
 class Circle(renderer: Renderer, private val radius: Float) : Shape(renderer) {
     override fun draw() = renderer.renderCircle(radius)
 }
+class Square(renderer: Renderer, private val side: Float) : Shape(renderer) {
+    override fun draw() = renderer.renderSquare(side)
+}
 
 // Mix and match freely:
-println(Circle(VectorRenderer(), 5f).draw())
-println(Circle(RasterRenderer(), 5f).draw())
+println(Circle(OpenGLRenderer(), 5f).draw())
+println(Circle(VulkanRenderer(), 5f).draw())
 ```
+
+### 🔍 Step-by-step dry run / state trace (`Circle` bridging to `Renderer`)
+
+| Step | Caller Expression | `Abstraction` Instance (`Shape`) | Bridged `Implementor` (`renderer`) | Delegated Call Across the Bridge | Output |
+|---:|---|---|---|---|---|
+| 1 | `Circle(OpenGLRenderer(), 5f).draw()` | `Circle(radius = 5f)` | `OpenGLRenderer` | `renderer.renderCircle(5f)` | `"OpenGL circle r=5.0"` |
+| 2 | `Circle(VulkanRenderer(), 5f).draw()` | `Circle(radius = 5f)` (same `Circle` class!) | `VulkanRenderer` (swapped implementor) | `renderer.renderCircle(5f)` | `"Vulkan circle r=5.0"` |
+
+### 🔍 How Android really does it — `WorkManager`, `ExoPlayer`, and JDBC-style Drivers
+
+In Android architecture and libraries, Bridge appears at **subsystem boundaries** where a high-level abstraction and low-level platform engine evolve on separate schedules:
+1. **`WorkManager` (`WorkRequest` / `OneTimeWorkRequest`, `PeriodicWorkRequest`) vs. OS Backends (`SystemJobScheduler` on API 23+, `GreedyScheduler` for in-process execution, `AlarmManager` fallback on legacy APIs):** You can add new work request types on the left without touching the OS scheduler backends on the right.
+2. **Media3 / `ExoPlayer` (`Player` / `BasePlayer` hierarchy) vs. `Renderer`s (`MediaCodecVideoRenderer`, `MediaCodecAudioRenderer`, `TextRenderer`):** Playback controls evolve independently from hardware/software codec renderers.
 
 ### 🧩 How each Android example maps onto the pattern
 
@@ -327,6 +419,12 @@ side ever varies, you want plain inheritance or Strategy — not Bridge.
 
 > ⚠️ Bridge is genuinely **rare** in app code; most "Bridge" examples online are
 > really Strategy. Don't force it.
+
+### Bridge vs Strategy?
+They look similar (both compose an interface). **Bridge** is *structural* — it's
+about splitting a big abstraction into two hierarchies that evolve separately, wired
+once. **Strategy** is *behavioral* — the client *swaps* one algorithm at runtime.
+Intent differs.
 
 ### ✅ When to use
 - Two dimensions vary independently (shape×renderer, message×transport,
@@ -365,14 +463,13 @@ side ever varies, you want plain inheritance or Strategy — not Bridge.
 > `Tree`s are **Strategy**; `Drawable` receives a `Canvas` as a *parameter* to
 > `draw()` — it doesn't hold a `Canvas` implementor as its bridge.
 
-### Bridge vs Strategy?
-They look similar (both compose an interface). **Bridge** is *structural* — it's
-about splitting a big abstraction into two hierarchies that evolve separately, wired
-once. **Strategy** is *behavioral* — the client *swaps* one algorithm at runtime.
-Intent differs.
+### Kotlin shortcut
+Compose the implementor interface as a constructor parameter (`class Circle(private val renderer: Renderer)`) — or use Kotlin **class delegation (`by`)** when the abstraction exposes part of the implementor's contract directly.
 
 ### 📚 Learn more
 - refactoring.guru: <https://refactoring.guru/design-patterns/bridge>
+
+> ➡️ **Curiosity Bridge:** Bridge connects *two separate hierarchies* side by side. What if your objects don't form two parallel lists, but nest inside each other infinitely — like a `LinearLayout` holding a `TextView` and a `ConstraintLayout` that holds another `ImageView` — and you want one `draw(canvas)` call at the root to render the entire tree without a single `if (node is ViewGroup)` check? That is **Composite**.
 
 ---
 
@@ -382,10 +479,28 @@ Intent differs.
 Treat **individual objects and groups of objects uniformly** by arranging them in a
 tree where "a group" and "a leaf" share the same interface.
 
-### Real‑world analogy
-Folders and files. A **folder** can contain files *and other folders*. When you ask
-"what's your total size?", a file returns its size; a folder sums its children. You
-call the same method on both.
+### 🌍 Real‑world analogy
+> Folders and files. A **folder** can contain files *and other folders*. When you ask
+> "what's your total size?", a file returns its size; a folder sums its children. You
+> call the same method on both.
+
+### Why it exists (The Android forcing constraint & problem)
+- **The forcing constraint:** An Android screen is an arbitrarily deep tree of widgets and containers. If `Button` (`Leaf`) and `LinearLayout` (`Container`) did not share a single `View` base class, a container could only hold leaves (never nested containers!), and the rendering engine would have to write messy `if (item is Container) ... else if (item is Leaf)` checks at every level.
+- **The invariant:** **Both `Leaf` (`TextView`) and `Composite` (`ViewGroup`) implement the exact same `Component` (`View`) interface; calling an operation (`measure()`, `layout()`, `draw()`) on any node either executes directly (if a leaf) or recursively delegates to all child `Component`s (if a composite).**
+
+```kotlin
+// fragment
+// 🔴 Naive (no shared interface): caller must inspect types and cannot nest containers arbitrarily
+fun drawScreen(items: List<Any>) {
+    for (item in items) {
+        if (item is TextLeaf) item.drawText()
+        else if (item is RowGroup) item.children.forEach { /* another type check! */ }
+    }
+}
+
+// 🟢 Composite: Leaf and Container both implement UiNode — one call renders any depth
+screenRoot.render()
+```
 
 ### UML
 
@@ -431,7 +546,7 @@ or a group?"*
 > so *everything* is uniform, at the cost of leaves having a `add()` that throws or
 > no‑ops. This guide uses the **Safe** variant.
 
-### Kotlin example
+### 💻 Kotlin example
 
 ```kotlin
 interface UiNode { fun render(indent: String = ""): Unit }
@@ -454,6 +569,16 @@ val screen = Container("Screen")
     .add(Container("Row").add(Text("A")).add(Text("B")))
 screen.render()
 ```
+
+### 🔍 Step-by-step dry run / state trace (`screen.render()` recursive traversal)
+
+| Step | Active Node & Method Call | Node Role | `indent` Argument | Printed Line | Recursive Delegation |
+|---:|---|---|---|---|---|
+| 1 | `Container("Screen").render("")` | **Composite** | `""` | `[Screen]` | Loops over `children`: `Text("Title")`, `Container("Row")` |
+| 2 | `Text("Title").render("  ")` | **Leaf** | `"  "` | `  - Title` | None (leaf stops recursion) |
+| 3 | `Container("Row").render("  ")` | **Composite** | `"  "` | `  [Row]` | Loops over `children`: `Text("A")`, `Text("B")` |
+| 4 | `Text("A").render("    ")` | **Leaf** | `"    "` | `    - A` | None (leaf stops recursion) |
+| 5 | `Text("B").render("    ")` | **Leaf** | `"    "` | `    - B` | None — traversal complete! |
 
 ### 🔍 How Android really does it — `View` / `ViewGroup`
 
@@ -497,7 +622,7 @@ container is itself a valid child.
    calls `drawChild()` for each child — **recursion down the tree**.
 4. The whole tree renders without anyone writing a type check.
 
-```
+```text
 DecorView                    ← ViewGroup
 └── LinearLayout             ← ViewGroup (a child that is also a parent)
     ├── TextView             ← leaf
@@ -525,6 +650,23 @@ AnimatorSet().apply {
 `AnimatorSet` *is an* `Animator` and *holds* `Animator`s — same double role, so
 `start()` cascades down the tree exactly like `draw()` does.
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Component** (shared contract) | **Leaf** | **Composite** (is‑a *and* has‑a) |
+|---|---|---|---|
+| Android UI | `View` | `TextView`, `Button`, `ImageView` | `ViewGroup` → `LinearLayout`, `ConstraintLayout` |
+| Drawables | `Drawable` | `BitmapDrawable`, `ColorDrawable` | `LayerDrawable`, `DrawableContainer` |
+| Animations | `Animator` | `ObjectAnimator` | `AnimatorSet` |
+| Transitions | `Transition` | `Fade`, `Slide` | `TransitionSet` |
+| Preferences | `Preference` | `SwitchPreference` | `PreferenceGroup`, `PreferenceScreen` |
+
+**The test for any row:** the Composite column must **extend the Component column**
+*and* **contain a list of it**. If a container doesn't share the same base type as its
+children (like `Menu` vs `MenuItem`), it's a hierarchy but **not** a true Composite.
+
+### ⚠️ Android‑specific gotchas (double measurement in deep View trees)
+- **Nested `LinearLayout`s with `android:layout_weight` trigger `O(2^depth)` measurement passes:** While `draw()` visits each `View` once, a `LinearLayout` with weights measures its children **twice** per pass. Nesting three weighted `LinearLayout`s inside each other causes `2³ = 8` measure passes on the leaf views, easily blowing the 16.6 ms / 8.3 ms frame budget. Flatten deep `ViewGroup` trees with `ConstraintLayout` or Jetpack Compose (which enforces single-pass measurement by rule!).
+
 ### ✅ When to use
 - You have a **part‑whole hierarchy** (trees): UI views, menus, file systems,
   org charts, scene graphs.
@@ -541,20 +683,6 @@ AnimatorSet().apply {
 | Uniform treatment of leaf & group | Interface can get too general |
 | Easy to add new node types | Type safety of children is looser |
 | Natural recursion | Can hide costly deep traversals |
-
-### 🧩 How each Android example maps onto the pattern
-
-| Android API | **Component** (shared contract) | **Leaf** | **Composite** (is‑a *and* has‑a) |
-|---|---|---|---|
-| Android UI | `View` | `TextView`, `Button`, `ImageView` | `ViewGroup` → `LinearLayout`, `ConstraintLayout` |
-| Drawables | `Drawable` | `BitmapDrawable`, `ColorDrawable` | `LayerDrawable`, `DrawableContainer` |
-| Animations | `Animator` | `ObjectAnimator` | `AnimatorSet` |
-| Transitions | `Transition` | `Fade`, `Slide` | `TransitionSet` |
-| Preferences | `Preference` | `SwitchPreference` | `PreferenceGroup`, `PreferenceScreen` |
-
-**The test for any row:** the Composite column must **extend the Component column**
-*and* **contain a list of it**. If a container doesn't share the same base type as its
-children (like `Menu` vs `MenuItem`), it's a hierarchy but **not** a true Composite.
 
 ### 📱 In Android / libraries
 1. ✅ **`View` (leaf) and `ViewGroup` (composite)** — the Android UI tree.
@@ -582,6 +710,8 @@ with exhaustive `when` — see Visitor/sealed classes).
 ### 📚 Learn more
 - refactoring.guru: <https://refactoring.guru/design-patterns/composite>
 
+> ➡️ **Curiosity Bridge:** Composite arranges *many* objects into a branching tree (`1`-to-`N`). What if you have just **one** object (`ContextImpl` or `FileInputStream`) and you want to stack optional layers around it (`Buffered`, `GZIP`, `Themed`) like an onion (`1`-to-`1` chain) while keeping the exact same outer interface? That is **Decorator**.
+
 ---
 
 ## Decorator
@@ -590,14 +720,23 @@ with exhaustive `when` — see Visitor/sealed classes).
 **Add responsibilities to an object dynamically** by wrapping it in another object
 with the same interface — layer by layer.
 
-### Real‑world analogy
-Dressing for cold weather. You (the base) put on a t‑shirt, then a sweater, then a
-coat. Each layer *wraps* the previous and adds warmth, but you're still "a person
-wearing clothes" — same interface. You can add/remove layers at runtime.
+### 🌍 Real‑world analogy
+> Dressing for cold weather. You (the base) put on a t‑shirt, then a sweater, then a
+> coat. Each layer *wraps* the previous and adds warmth, but you're still "a person
+> wearing clothes" — same interface. You can add/remove layers at runtime.
 
-### Decorator vs Inheritance
-Inheritance adds behavior at **compile time** and multiplies subclasses. Decorator
-adds behavior at **runtime** by stacking wrappers — far more flexible.
+### Why it exists (The Android forcing constraint & problem)
+- **The forcing constraint:** Inheritance adds behavior at **compile time** and multiplies subclasses for every combination (`BufferedFileInputStream`, `GzipFileInputStream`, `BufferedGzipCipherFileInputStream`…). Similarly, an Android `Activity` needs to be a `Context` (for `getString()`, `startActivity()`), hold a custom `Theme` (`ContextThemeWrapper`), and allow per-screen overrides (like dark mode or custom locale) without copying the 100+ methods of `ContextImpl`.
+- **The invariant:** **Every `Decorator` implements the exact same `Component` interface (`Coffee`, `Context`, `InputStream`) AND holds a reference to an inner `Component`; it forwards all calls to the inner object while intercepting only the specific methods where it adds behavior before or after delegation.**
+
+```kotlin
+// fragment
+// 🔴 Naive (subclass explosion): every combination of features needs a dedicated class
+class CoffeeWithMilkAndSugar : SimpleCoffee() { /* hardcoded combination */ }
+
+// 🟢 Decorator: stack any combination of single-responsibility wrappers at runtime
+val customOrder: Coffee = Sugar(Milk(SimpleCoffee()))
+```
 
 ### UML
 
@@ -623,35 +762,6 @@ classDiagram
     CoffeeDecorator o--> Coffee : wraps
 ```
 
-### Kotlin example
-
-```kotlin
-interface Coffee { fun cost(): Double; fun desc(): String }
-
-class SimpleCoffee : Coffee {
-    override fun cost() = 2.0
-    override fun desc() = "Coffee"
-}
-
-// Base decorator delegates to the wrapped object:
-abstract class CoffeeDecorator(private val c: Coffee) : Coffee {
-    override fun cost() = c.cost()
-    override fun desc() = c.desc()
-}
-
-class Milk(c: Coffee) : CoffeeDecorator(c) {
-    override fun cost() = super.cost() + 0.5
-    override fun desc() = super.desc() + " + Milk"
-}
-class Sugar(c: Coffee) : CoffeeDecorator(c) {
-    override fun cost() = super.cost() + 0.2
-    override fun desc() = super.desc() + " + Sugar"
-}
-
-val order = Sugar(Milk(SimpleCoffee()))
-println("${order.desc()} = \$${order.cost()}")   // Coffee + Milk + Sugar = $2.7
-```
-
 ### 🤔 The diagram in plain English
 | Box | Who it is |
 |-----|-----------|
@@ -664,6 +774,47 @@ println("${order.desc()} = \$${order.cost()}")   // Coffee + Milk + Sugar = $2.7
 (note the two arrows). That's what lets you stack wrappers forever —
 `Sugar(Milk(SimpleCoffee()))` — and still pass the result anywhere a `Coffee` is
 expected.
+
+### 💻 Kotlin example
+
+```kotlin
+interface Coffee { fun cost(): Double; fun desc(): String }
+
+class SimpleCoffee : Coffee {
+    override fun cost() = 2.0
+    override fun desc() = "Coffee"
+}
+
+// Base decorator delegates to the wrapped object:
+abstract class CoffeeDecorator(private val wrappedCoffee: Coffee) : Coffee {
+    override fun cost() = wrappedCoffee.cost()
+    override fun desc() = wrappedCoffee.desc()
+}
+
+class Milk(wrappedCoffee: Coffee) : CoffeeDecorator(wrappedCoffee) {
+    override fun cost() = super.cost() + 0.5
+    override fun desc() = super.desc() + " + Milk"
+}
+class Sugar(wrappedCoffee: Coffee) : CoffeeDecorator(wrappedCoffee) {
+    override fun cost() = super.cost() + 0.2
+    override fun desc() = super.desc() + " + Sugar"
+}
+
+val order = Sugar(Milk(SimpleCoffee()))
+println("${order.desc()} = \$${order.cost()}")   // Coffee + Milk + Sugar = $2.7
+```
+
+### 🔍 Step-by-step dry run / state trace (`order.cost()` & `ContextWrapper` chain)
+
+Trace how a call enters the outermost wrapper, travels inward to the core, and accumulates results on the way back out:
+
+| Step | Active Layer | Action Taken | Inner Call / Return Value | Accumulated Result |
+|---:|---|---|---|---|
+| 1 | `Sugar` (outermost) | `order.cost()` invoked → `Sugar.cost()` calls `super.cost()` (`CoffeeDecorator.cost()`), which forwards to `wrappedCoffee.cost()` (`Milk.cost()`) | Waits for `Milk.cost()` | `+ 0.2` pending |
+| 2 | `Milk` (middle) | `Milk.cost()` calls `super.cost()` (`CoffeeDecorator.cost()`), which forwards to `wrappedCoffee.cost()` (`SimpleCoffee.cost()`) | Waits for `SimpleCoffee.cost()` | `+ 0.5` pending |
+| 3 | `SimpleCoffee` (core) | `SimpleCoffee.cost()` returns base price | Returns `2.0` to `Milk` | `2.0` |
+| 4 | Unwind to `Milk` | Adds `0.5` to `2.0` | Returns `2.5` to `Sugar` | `2.5` |
+| 5 | Unwind to `Sugar` | Adds `0.2` to `2.5` | Returns `2.7` to caller | **`2.7`** (`"Coffee + Milk + Sugar"`) |
 
 ### 🔍 How Android really does it — `ContextWrapper`
 
@@ -762,6 +913,11 @@ as the thing it wraps (so it's droppable anywhere the original was) **and add
 behaviour**. If it changes the interface it's an *Adapter*; if it only gates access
 it's a *Proxy*.
 
+### 🔀 Commonly confused with
+Decorator (same interface, **adds** behavior) vs **Proxy** (same interface, **controls
+access**) vs **Adapter** (**changes** the interface). All three wrap an object — the
+*intent* is what differs.
+
 ### ✅ When to use
 - You want to add features to *individual objects* at runtime, not to a whole class.
 - Subclassing would explode into many combinations.
@@ -798,24 +954,21 @@ it's a *Proxy*.
 9. ↔ **`ViewOutlineProvider`** — a **Strategy** for producing an outline.
 10. ↔ **`WindowInsetsCompat` wrappers** — compatibility **Adapters**, not decorators.
 
-### 🔀 Commonly confused with
-Decorator (same interface, **adds** behavior) vs **Proxy** (same interface, **controls
-access**) vs **Adapter** (**changes** the interface). All three wrap an object — the
-*intent* is what differs.
-
 ### Kotlin shortcut — **class delegation (`by`)** kills the boilerplate
 
 ```kotlin
-// `c` is a constructor property so it's usable inside overrides:
-class Milk(private val c: Coffee) : Coffee by c {   // auto-delegates every method to c
-    override fun cost() = c.cost() + 0.5            // override only what changes
-    override fun desc() = c.desc() + " + Milk"
+// `wrappedCoffee` is a constructor property so it's usable inside overrides:
+class Milk(private val wrappedCoffee: Coffee) : Coffee by wrappedCoffee {   // auto-delegates every method to wrappedCoffee
+    override fun cost() = wrappedCoffee.cost() + 0.5                        // override only what changes
+    override fun desc() = wrappedCoffee.desc() + " + Milk"
 }
 ```
 
 ### 📚 Learn more
 - refactoring.guru: <https://refactoring.guru/design-patterns/decorator>
 - Kotlin delegation: <https://kotlinlang.org/docs/delegation.html>
+
+> ➡️ **Curiosity Bridge:** Decorator keeps the **exact same interface** so callers can stack layers around a single object. What if you don't have one clean interface to preserve — instead, you have **six messy subsystem classes** (`HttpFetcher`, `DiskCache`, `MemoryCache`, `BitmapDecoder`, `LifecycleListener`, `BitmapPool`) and you want to hide all of them behind **one brand-new, dead-simple call** (`Glide.with(ctx).load(url).into(imageView)`)? That is **Facade**.
 
 ---
 
@@ -825,67 +978,94 @@ class Milk(private val c: Coffee) : Coffee by c {   // auto-delegates every meth
 Provide **one simple front‑door interface** to a complicated subsystem, hiding its
 many moving parts.
 
-### Real‑world analogy
-Ordering online. You click **"Buy."** Behind that one button: inventory checks,
-payment processing, fraud detection, warehouse dispatch, email confirmation. The
-"Buy" button is a **facade** over a complex subsystem — you don't touch each part.
+### 🌍 Real‑world analogy
+> Ordering online. You click **"Buy."** Behind that one button: inventory checks,
+> payment processing, fraud detection, warehouse dispatch, email confirmation. The
+> "Buy" button is a **facade** over a complex subsystem — you don't touch each part.
+
+### Why it exists (The Android forcing constraint & problem)
+- **The forcing constraint:** Displaying a single remote image safely on Android requires coordinating 6+ subsystems: checking an in-memory LRU cache, checking a disk cache on a background thread, opening an HTTP stream, decoding and downsampling the `Bitmap` to match the `ImageView` dimensions, and registering a lifecycle observer so an in-flight download is cancelled if the `Activity` is destroyed. Writing ~80 lines (illustrative) at every call site guarantees subtle memory leaks and duplicated bugs.
+- **The invariant:** **The `Facade` exposes a minimal, high-level entry point tailored to the common playback case (or common caller workflow) and orchestrates the underlying subsystem classes internally, while leaving the subsystem classes decoupled from the facade.**
+
+```kotlin
+// fragment
+// 🔴 Naive: caller manually branches on OS version or orchestrates multiple subsystem classes
+val color = if (Build.VERSION.SDK_INT >= 23) context.getColor(R.color.red)
+            else context.resources.getColor(R.color.red)
+
+// 🟢 Facade: one clean front door hides the underlying subsystem/branching
+val color = ContextCompat.getColor(context, R.color.red)
+```
 
 ### UML
 
 ```mermaid
 classDiagram
-    class MediaFacade {
+    class MediaPlayerFacade {
         +play(file) void
     }
-    class AudioDecoder
-    class Codec
-    class AudioBuffer
-    class SpeakerOutput
+    class AudioDecoder {
+        +decode(file) String
+    }
+    class VideoRenderer {
+        +render(stream) String
+    }
+    class DrmSessionManager {
+        +acquireLicense(file) String
+    }
 
-    MediaFacade ..> AudioDecoder
-    MediaFacade ..> Codec
-    MediaFacade ..> AudioBuffer
-    MediaFacade ..> SpeakerOutput
-    Client ..> MediaFacade : one simple call
+    MediaPlayerFacade ..> AudioDecoder
+    MediaPlayerFacade ..> VideoRenderer
+    MediaPlayerFacade ..> DrmSessionManager
+    Client ..> MediaPlayerFacade : one simple call
 ```
 
 ### 🤔 The diagram in plain English
 | Box | Who it is |
 |-----|-----------|
 | **Client** | Your code — it draws **one** arrow. |
-| **MediaFacade** | The front door with one friendly method. |
-| **AudioDecoder / Codec / Buffer / Speaker** | The messy subsystem behind it. |
+| **MediaPlayerFacade** | The front door with one friendly `play(file)` method. |
+| **AudioDecoder / VideoRenderer / DrmSessionManager** | The messy 3-subsystem playback pipeline behind it. |
 
 **Count the arrows** — that's the pattern in a picture: the Client has **1**
-dependency instead of **4**. If the subsystem grows to 10 classes, the Client still
+dependency instead of **3**. If the subsystem grows to 10 classes, the Client still
 has 1.
 
 **One sentence:** *one simple method in front, arbitrary complexity behind, and the
 caller never learns the subsystem's names.*
 
-### Kotlin example
+### 💻 Kotlin example
 
 ```kotlin
 // Complex subsystem:
-class AudioDecoder  { fun decode(f: String) = "pcm($f)" }
-class VolumeMixer   { fun mix(data: String, level: Int) = "$data@$level" }
-class SpeakerOutput { fun play(data: String) = println("🔊 $data") }
+class DrmSessionManager { fun acquireLicense(fileName: String) = "license($fileName)" }
+class AudioDecoder      { fun decode(licensedStream: String) = "pcm($licensedStream)" }
+class VideoRenderer     { fun render(decodedStream: String) = println("🎬🔊 $decodedStream") }
 
-// Facade hides all three behind one method:
+// Facade hides all three behind one method for the common playback case:
 class MediaPlayerFacade {
-    private val decoder = AudioDecoder()
-    private val mixer   = VolumeMixer()
-    private val output  = SpeakerOutput()
+    private val drm      = DrmSessionManager()
+    private val decoder  = AudioDecoder()
+    private val renderer = VideoRenderer()
 
-    fun play(file: String, volume: Int = 5) {
-        val pcm = decoder.decode(file)
-        val mixed = mixer.mix(pcm, volume)
-        output.play(mixed)
+    fun play(file: String) {
+        val license = drm.acquireLicense(file)
+        val pcm     = decoder.decode(license)
+        renderer.render(pcm)
     }
 }
 
-MediaPlayerFacade().play("song.mp3")   // client complexity: one line
+MediaPlayerFacade().play("movie.mp4")   // client complexity: one line
 ```
+
+### 🔍 Step-by-step dry run / state trace (`MediaPlayerFacade().play("movie.mp4")`)
+
+| Step | Actor | Method Invoked | Intermediate Data | Subsystem Classes Known to Caller |
+|---:|---|---|---|---|
+| 1 | **Caller** | `MediaPlayerFacade().play("movie.mp4")` | `file = "movie.mp4"` | **0** (only knows `MediaPlayerFacade`) |
+| 2 | `MediaPlayerFacade` | `drm.acquireLicense("movie.mp4")` | `license = "license(movie.mp4)"` | Hidden from caller |
+| 3 | `MediaPlayerFacade` | `decoder.decode("license(movie.mp4)")` | `pcm = "pcm(license(movie.mp4))"` | Hidden from caller |
+| 4 | `MediaPlayerFacade` | `renderer.render("pcm(license(movie.mp4))")` | Prints `🎬🔊 pcm(license(movie.mp4))` | Hidden from caller |
 
 ### 🔍 How Android really does it — Glide
 
@@ -946,6 +1126,22 @@ val color = ContextCompat.getColor(context, R.color.red)
 
 Same idea, smaller scale: **one clean call in front of messy conditional logic.**
 
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Facade** (the one door) | **Subsystem it hides** | What you'd write without it |
+|---|---|---|---|
+| Glide / Coil | `Glide.with().load().into()` | HTTP fetch, memory + disk cache, decode, resize, lifecycle-aware request cleanup | ~100 lines and a leak |
+| Retrofit | your `interface UserApi` | OkHttp, serialization, request building, error mapping | manual `HttpURLConnection` + JSON parsing |
+| Room | your `@Dao` | SQLite, cursors, statement compilation, object mapping | `rawQuery` + `while (cursor.moveToNext())` |
+| `ContextCompat` | `getColor()`, `getDrawable()` | per‑API‑level branching | `if (SDK_INT >= …) … else …` everywhere |
+| `WorkManager` | `enqueue(request)` | `JobScheduler` / `AlarmManager`, persistence, retries | 3 backends + a boot receiver |
+| `MediaPlayer` | `setDataSource().prepare().start()` | codecs, buffering, audio focus/routing | a media stack |
+| `DownloadManager` | `enqueue(request)` | connection, resume, retries, storage, notification | a download service |
+
+**The test for any row:** the Facade offers a **new, simpler API** that didn't exist
+before, and the subsystem **doesn't know the facade exists**. (If it *converts* an
+existing interface instead of inventing one, it's an Adapter.)
+
 ### Facade vs Adapter?
 - **Adapter** changes an interface to match what a client *expects* (translation).
 - **Facade** invents a *new, simpler* interface over many classes (simplification).
@@ -965,22 +1161,6 @@ Same idea, smaller scale: **one clean call in front of messy conditional logic.*
 | Simplifies client code | Risk of a bloated God object |
 | Decouples client from subsystem | Can hide useful lower-level control |
 | Easy entry point for newcomers | Extra layer to maintain |
-
-### 🧩 How each Android example maps onto the pattern
-
-| Android API | **Facade** (the one door) | **Subsystem it hides** | What you'd write without it |
-|---|---|---|---|
-| Glide / Coil | `Glide.with().load().into()` | HTTP fetch, memory + disk cache, decode, resize, lifecycle-aware request cleanup | ~100 lines and a leak |
-| Retrofit | your `interface UserApi` | OkHttp, serialization, request building, error mapping | manual `HttpURLConnection` + JSON parsing |
-| Room | your `@Dao` | SQLite, cursors, statement compilation, object mapping | `rawQuery` + `while (cursor.moveToNext())` |
-| `ContextCompat` | `getColor()`, `getDrawable()` | per‑API‑level branching | `if (SDK_INT >= …) … else …` everywhere |
-| `WorkManager` | `enqueue(request)` | `JobScheduler` / `AlarmManager`, persistence, retries | 3 backends + a boot receiver |
-| `MediaPlayer` | `setDataSource().prepare().start()` | codecs, buffering, audio focus/routing | a media stack |
-| `DownloadManager` | `enqueue(request)` | connection, resume, retries, storage, notification | a download service |
-
-**The test for any row:** the Facade offers a **new, simpler API** that didn't exist
-before, and the subsystem **doesn't know the facade exists**. (If it *converts* an
-existing interface instead of inventing one, it's an Adapter.)
 
 ### 📱 In Android / libraries — *facades are everywhere*
 1. ✅ **Retrofit** — hides OkHttp, serialization, and request/response plumbing behind
@@ -1011,6 +1191,8 @@ clean functions is a lightweight facade.
 ### 📚 Learn more
 - refactoring.guru: <https://refactoring.guru/design-patterns/facade>
 
+> ➡️ **Curiosity Bridge:** Adapter, Bridge, Composite, Decorator, and Facade organize *interfaces and relationships*. What if your structural bottleneck is **RAM** — e.g., rendering 50 rows that all show the same `R.drawable.ic_star` icon, or holding 1,000,000 objects that duplicate the exact same heavy bitmap/font data? Instead of duplicating the heavy data, you split and share it with **Flyweight**.
+
 ---
 
 ## Flyweight
@@ -1019,75 +1201,73 @@ clean functions is a lightweight facade.
 **Share** heavy, common data across many objects to save memory, instead of storing
 a copy in each object.
 
-### Real‑world analogy
-A text editor with 10,000 letter "a"s. You don't store the *font, glyph shape, and
-bitmap* 10,000 times. You store it **once** (the shared "intrinsic" state) and each
-character only remembers its **position** (the unique "extrinsic" state).
+### 🌍 Real‑world analogy
+> A text editor with 10,000 letter "a"s. You don't store the *font, glyph shape, and
+> bitmap* 10,000 times. You store it **once** (the shared "intrinsic" state) and each
+> character only remembers its **position** (the unique "extrinsic" state).
 
-### Key idea: intrinsic vs extrinsic state
-- **Intrinsic** = shared, unchanging, stored in the flyweight (the glyph, texture).
-- **Extrinsic** = unique per use, passed in from outside (position, color).
+### Why it exists (The Android forcing constraint & problem)
+- **The forcing constraint:** Mobile heap memory is tightly capped. If a 50 KB icon bitmap or texture (`TreeType`) is duplicated inside 10,000 instances, your app allocates `10,000 × 50 KB ≈ 500 MB` and crashes immediately with `OutOfMemoryError`.
+- **The invariant:** **Object state is partitioned into immutable *intrinsic* state (stored once inside a cached Flyweight keyed on all intrinsic fields) and per-instance *extrinsic* state (stored outside or passed into methods at call time); callers share the same Flyweight reference concurrently without ever mutating it.**
+  - **Intrinsic** = shared, unchanging, stored in the flyweight (the glyph, texture, `Drawable.ConstantState`).
+  - **Extrinsic** = unique per use, passed in from outside (position `(x, y)`, bounds, color).
+
+| Approach | Memory for `1,000,000` trees using `1` `50 KB` texture |
+|---|---|
+| 🔴 **Naive (each `Tree` owns its own `50 KB` texture copy)** | `1,000,000 × 50 KB ≈ 50 GB` → instant `OutOfMemoryError` |
+| 🟢 **Flyweight (`TreeFactory` caches `1` shared `TreeType` + `1,000,000` `(x, y)` pairs)** | `1 × 50 KB + 1,000,000 × ~24 bytes ≈ 24 MB` (~2,000× memory reduction) |
 
 ### UML
 
 ```mermaid
 classDiagram
-    class Glyph {
-        -char code
-        -bitmap Bitmap
-        +draw(x, y) void
+    class TreeType {
+        +name String
+        +texture String
     }
-    class GlyphFactory {
-        -pool Map~Char, Glyph~
-        +get(code) Glyph
+    class TreeFactory {
+        -pool Map~TreeTypeKey_TreeType~
+        +get(name, texture) TreeType
     }
-    GlyphFactory o--> Glyph : caches & reuses
-    Client ..> GlyphFactory : get(code)
-    Client ..> Glyph : draw(x, y) extrinsic
+    class Tree {
+        +x Int
+        +y Int
+        +type TreeType
+    }
+    TreeFactory o--> TreeType : caches & reuses
+    Tree --> TreeType : shares intrinsic state
+    Client ..> TreeFactory : get(name, texture)
+    Client ..> Tree : stores extrinsic (x, y)
 ```
 
 ### 🤔 The diagram in plain English
 | Box | Who it is |
 |-----|-----------|
-| **Glyph** | The heavy shared thing (a font bitmap). **One per letter, ever.** |
-| `-bitmap` | **Intrinsic** state — identical for every "a", so store it once. |
-| **GlyphFactory** | The cache that guarantees you get the *same* object back. |
-| `draw(x, y)` | **Extrinsic** state — passed in per call, never stored. |
+| **TreeType** | The heavy shared flyweight (`name`, `texture`). **One per tree species, ever.** |
+| **TreeFactory** | The cache (`Map<TreeTypeKey, TreeType>`) that guarantees you get the *same* `TreeType` object back. |
+| **Tree** | Holds lightweight **extrinsic** state (`x`, `y` coordinates) plus a reference to the shared `TreeType`. |
 
-**The whole trick is the split:** anything *identical* across instances lives inside
-the flyweight; anything *unique* is passed as an argument. 10,000 letters on screen →
-**26 Glyph objects** and 10,000 cheap `(x, y)` pairs.
+**The whole trick is the split:** anything *identical* across instances (`name`, `texture`) lives inside
+the `TreeType` flyweight; anything *unique* (`x`, `y`) lives outside on each `Tree`. 1,000,000 trees in a forest →
+**1 `TreeType` object** and 1,000,000 cheap `(x, y)` pairs.
 
-**One sentence:** *don't store the same heavy data a thousand times — store it once
-and pass in only what differs.*
+**One sentence:** *don't store the same heavy data a million times — store it once
+and keep only what differs per instance.*
 
-### 🧩 How each Android example maps onto the pattern
-
-| Android API | **Intrinsic** (shared, stored once) | **Extrinsic** (passed in / per‑instance) | Who does the sharing |
-|---|---|---|---|
-| `Integer.valueOf(5)` | the boxed value −128..127 | which variable points at it | a static cache array |
-| `String.intern()` | the character data | where it's referenced | the JVM string pool |
-| `Drawable.ConstantState` | bitmap, padding, tint metadata | current bounds, alpha, state | `ConstantState` shared by all instances |
-| `Typeface` cache | the parsed font | the text being drawn | an internal font cache |
-| Resource cache | decoded drawables/strings | which View shows them | `Resources` |
-
-**The test for any row:** find the **immutable data stored once** and the **unique
-data passed in per use**. If instead the object is *borrowed, mutated, and returned*,
-you're looking at an **Object Pool** — the single most common mislabelling of this
-pattern.
-
-### Kotlin example
+### 💻 Kotlin example
 
 ```kotlin
 // Heavy, shared, IMMUTABLE object (intrinsic state):
 class TreeType(val name: String, val texture: String)   // imagine a big texture
+data class TreeTypeKey(val name: String, val texture: String)
 
 // Factory returns shared instances instead of new ones:
 object TreeFactory {
-    private val pool = mutableMapOf<String, TreeType>()
-    // Key on ALL intrinsic state, or you'd return a wrong-textured tree:
+    private val pool = mutableMapOf<TreeTypeKey, TreeType>()
+    // Key on ALL intrinsic state via a structured key (thread-safe via @Synchronized):
+    @Synchronized
     fun get(name: String, texture: String): TreeType =
-        pool.getOrPut("$name|$texture") { TreeType(name, texture) }   // reuse!
+        pool.getOrPut(TreeTypeKey(name, texture)) { TreeType(name, texture) }   // reuse!
 }
 
 // Millions of trees, but only a few TreeType objects in memory:
@@ -1097,6 +1277,39 @@ val forest = List(1_000_000) {
     Tree(it % 100, it / 100, TreeFactory.get("Oak", "oak.png"))
 }
 ```
+
+### 🔍 Step-by-step dry run / state trace (`TreeFactory.get` across 1,000,000 trees)
+
+| Step | Caller Action | `TreeFactory.pool` Cache State | Allocation Performed? | Returned `TreeType` Reference | Extrinsic State Stored in `Tree` |
+|---:|---|---|---|---|---|
+| 1 | Iteration `0`: `TreeFactory.get("Oak", "oak.png")` | Miss! `TreeTypeKey("Oak", "oak.png")` not in map | ✅ **Yes** — allocates `TreeType@55a` | `TreeType@55a` | `x = 0, y = 0` |
+| 2 | Iteration `1`: `TreeFactory.get("Oak", "oak.png")` | Hit! Found `TreeTypeKey("Oak", "oak.png") -> TreeType@55a` | ❌ **No** — returns cached instance | `TreeType@55a` (identical reference!) | `x = 1, y = 0` |
+| 3 | Iteration `999,999`: `TreeFactory.get("Oak", "oak.png")` | Hit! Found `TreeTypeKey("Oak", "oak.png") -> TreeType@55a` | ❌ **No** — returns cached instance | `TreeType@55a` (still only 1 `TreeType` in RAM) | `x = 99, y = 9999` |
+
+### 🔍 How Android really does it — `Drawable.ConstantState` and `Integer.valueOf()`
+
+1. **`Drawable.ConstantState`:** When you inflate 20 `ImageView`s pointing to `@drawable/ic_heart`, Android does **not** decode 20 copies of the bitmap or vector path tree. Instead, all 20 `Drawable` wrappers point to a single shared `ConstantState` (intrinsic state), while each `Drawable` wrapper holds its own `bounds` and `state` (such as pressed/focused) per instance (extrinsic state). Crucially, properties like `tint` and `alpha` (stored on `BitmapDrawable`/`VectorDrawable`'s internal paint/state) live inside that **shared state** until you call `drawable.mutate()` — which clones the state so tinting or fading one icon doesn't tint or fade the other 19!
+2. **`Integer.valueOf(5)`:** The JVM caches boxed `Integer` instances from `-128` to `127` inclusive in `IntegerCache.cache[]`, returning the exact same immutable reference whenever autoboxing occurs in that range.
+
+### 🧩 How each Android example maps onto the pattern
+
+| Android API | **Intrinsic** (shared, stored once) | **Extrinsic** (passed in / per‑instance) | Who does the sharing |
+|---|---|---|---|
+| `Integer.valueOf(5)` | the boxed value −128..127 | which variable points at it | a static cache array |
+| `String.intern()` | the character data | where it's referenced | the JVM string pool |
+| `Drawable.ConstantState` | bitmap/vector path tree, plus `tint` & `alpha` on internal paint/state (shared until `mutate()`) | per-`Drawable` wrapper `bounds` and `state` (pressed/focused) | `ConstantState` shared by all instances (cloned on `mutate()`) |
+| `Typeface` cache | the parsed font | the text being drawn | an internal font cache |
+| Resource cache | decoded drawables/strings | which View shows them | `Resources` |
+
+**The test for any row:** find the **immutable data stored once** and the **unique
+data passed in per use**. If instead the object is *borrowed, mutated, and returned*,
+you're looking at an **Object Pool** — the single most common mislabelling of this
+pattern.
+
+### ⚠️ Flyweight vs Object Pool (the #1 confusion)
+Flyweight **shares one immutable instance** among many users *at the same time*.
+Object Pool **lends a mutable instance** to one user, who returns it for reuse. Most
+"Android Flyweight" examples online are actually **Object Pool** (see Ch. 03).
 
 ### ✅ When to use
 - You must create a **huge number** of similar objects and memory is a concern.
@@ -1112,11 +1325,6 @@ val forest = List(1_000_000) {
 | Big memory savings at scale | Code complexity (factory + cache) |
 | Fewer allocations of shared data | Splitting intrinsic/extrinsic is fiddly |
 | | Can trade CPU (lookup) for memory |
-
-### ⚠️ Flyweight vs Object Pool (the #1 confusion)
-Flyweight **shares one immutable instance** among many users *at the same time*.
-Object Pool **lends a mutable instance** to one user, who returns it for reuse. Most
-"Android Flyweight" examples online are actually **Object Pool** (see Ch. 03).
 
 ### 📱 In Android / libraries
 1. ✅ **`Integer.valueOf()`** — caches boxed integers **−128..127 inclusive**
@@ -1143,6 +1351,8 @@ not really "one shared instance" — it's a compile‑time constant.)
 ### 📚 Learn more
 - refactoring.guru: <https://refactoring.guru/design-patterns/flyweight>
 
+> ➡️ **Curiosity Bridge:** What if the target object is too expensive to create upfront (`by lazy`), lives in **another OS process** across the Android Binder driver (`AIDL`), or doesn't even exist as a local class because it's an **HTTP endpoint** (`Retrofit`) — yet you want your Kotlin code to call it like an ordinary local interface method? You put a stand-in in front of it: **Proxy**.
+
 ---
 
 ## Proxy
@@ -1151,16 +1361,29 @@ not really "one shared instance" — it's a compile‑time constant.)
 Provide a **stand‑in / placeholder** for another object to control access to it —
 add lazy loading, caching, security, or remote access without changing the real one.
 
-### Real‑world analogy
-A **debit card** is a proxy for your bank account. It looks and acts like access to
-your money, but adds checks (PIN, balance limits) and you never touch the physical
-cash. The card controls access to the real thing.
+### 🌍 Real‑world analogy
+> A **debit card** is a proxy for your bank account. It looks and acts like access to
+> your money, but adds checks (PIN, balance limits) and you never touch the physical
+> cash. The card controls access to the real thing.
 
-### Common proxy types
+### Why it exists (The Android forcing constraint & problem)
+- **The forcing constraint:** Sometimes the real object cannot or should not be called directly: it might cost 50 ms of disk I/O at app startup when the user never opens that tab (**Virtual/Lazy Proxy**), live in a separate Linux process across Android's `Binder` IPC boundary (**Remote Proxy** in AIDL), or exist only as a remote HTTP endpoint described by `@GET` annotations (**Dynamic Proxy** in Retrofit).
+- **The invariant:** **The `Proxy` implements the exact same `Subject` interface as the target, intercepting every method call to control *when*, *whether*, or *how* the work reaches the underlying target — transparently to the caller.**
+
+#### Common proxy types
 - **Virtual proxy** — delays creating a heavy object until needed (lazy).
 - **Protection proxy** — enforces access rights.
 - **Remote proxy** — local stand‑in for an object in another process/server.
 - **Caching proxy** — stores results to avoid repeat work.
+
+```kotlin
+// fragment
+// 🔴 Naive: loads a 20 MB image from disk immediately on construction, even if never shown
+val eagerImage: Image = RealImage("huge.png") // blocks startup!
+
+// 🟢 Virtual Proxy: zero disk I/O until display() is actually called (or use Kotlin's `by lazy`)
+val lazyImage: Image = ProxyImage("huge.png") // instant!
+```
 
 ### UML
 
@@ -1202,7 +1425,7 @@ intercepts the call and decides when (or whether) to involve the real one.*
 > the same interface. A **Decorator adds** behaviour; a **Proxy controls access**
 > (delays it, caches it, checks permissions, sends it over the network).
 
-### Kotlin example (virtual/lazy proxy)
+### 💻 Kotlin example (virtual/lazy proxy)
 
 ```kotlin
 interface Image { fun display() }
@@ -1213,21 +1436,29 @@ class RealImage(private val file: String) : Image {
 }
 
 class ProxyImage(private val file: String) : Image {
-    private var real: RealImage? = null
+    private var realImage: RealImage? = null
     override fun display() {
-        if (real == null) real = RealImage(file)   // load only on first use
-        real!!.display()
+        if (realImage == null) realImage = RealImage(file)   // load only on first use
+        realImage!!.display()
     }
 }
 
-val img = ProxyImage("huge.png")   // nothing loaded yet
-img.display()                      // now it loads, then displays
-img.display()                      // reuses — no reload
+val image = ProxyImage("huge.png")   // nothing loaded yet
+image.display()                      // now it loads, then displays
+image.display()                      // reuses — no reload
 ```
 
 > ⚠️ This hand‑rolled proxy is **not thread‑safe** — two threads could both see
-> `real == null` and load twice. Guard with a lock, or just use `by lazy { }` (the
+> `realImage == null` and load twice. Guard with a lock, or just use `by lazy { }` (the
 > Kotlin shortcut below), which is thread‑safe by default.
+
+### 🔍 Step-by-step dry run / state trace (`ProxyImage`)
+
+| Step | Caller Action | `ProxyImage.realImage` State | What Happens Inside the Proxy | Output / Side Effect |
+|---:|---|---|---|---|
+| 1 | `val image = ProxyImage("huge.png")` | `null` | Stores `"huge.png"` string only — **`RealImage` is NOT constructed** | *(nothing printed; 0 disk I/O)* |
+| 2 | First `image.display()` | `null` → `RealImage@77b` | Sees `realImage == null` → constructs `RealImage("huge.png")`, then calls `display()` | Prints `Loading huge.png from disk…` then `Showing huge.png` |
+| 3 | Second `image.display()` | `RealImage@77b` (cached) | Sees `realImage != null` → skips construction, forwards `display()` directly | Prints `Showing huge.png` (no reload!) |
 
 ### 🔍 How Android really does it — Retrofit's dynamic proxy
 
@@ -1271,6 +1502,11 @@ classDiagram
 3. Retrofit reads the **annotations** on that method (`@GET("users/{id}")`).
 4. It builds an HTTP request, substituting `{id}` with `"42"`.
 5. OkHttp sends it; the response is converted to `UserDto` and returned.
+
+| Step | Caller Action | Proxy Handler (`InvocationHandler`) | What Happens Inside Retrofit's Dynamic Proxy | Output / Side Effect |
+|---:|---|---|---|---|
+| 1 | `val api = retrofit.create(UserApi::class.java)` | `Proxy.newProxyInstance(...)` | Allocates a lightweight runtime proxy implementing `UserApi` | Returns `UserApi` proxy reference |
+| 2 | `api.getUser("42")` | `InvocationHandler.invoke(proxy, method, ["42"])` | Looks up cached `ServiceMethod` for `@GET("users/{id}")`, binds `"42"`, and dispatches `OkHttpCall` | Returns deserialized `UserDto` |
 
 **Why this is a Proxy and not a Facade:** the object you hold has *exactly* the
 `UserApi` interface — same methods, same signatures. It simply **controls what
@@ -1319,16 +1555,22 @@ that's the proxy doing its job.
 
 | Android API | **Subject** (shared interface) | **Real subject** | **Proxy** (the stand‑in) | Proxy type & what it controls |
 |---|---|---|---|---|
-| Retrofit | your `interface UserApi` | an HTTP call | runtime `Proxy` from `Proxy.newProxyInstance` | **remote** — turns a call into a request |
-| AIDL / Binder | `IMyService` | `MyServiceImpl` (other process) | generated `Stub.Proxy` (client side) | **remote** — marshals across processes |
-| `ContentResolver` | CRUD over a `Uri` | another app's `ContentProvider` | `ContentResolver` / `ContentProviderClient` | **remote + protection** — permissions |
-| `by lazy { }` | the property's type | the expensive object | the generated `Lazy` delegate | **virtual** — delays creation |
-| Dagger `Lazy<T>` | `T` | the graph‑built instance | `Lazy` wrapper | **virtual** — defers until `get()` |
-| `ViewStub` | (a placeholder `View`) | the heavy inflated layout | `ViewStub` itself | **virtual‑ish** — defers inflation |
+| Retrofit (✅) | your `interface UserApi` | an HTTP call | runtime `Proxy` from `Proxy.newProxyInstance` | **remote** — turns a call into a request |
+| AIDL / Binder (✅) | `IMyService` | `MyServiceImpl` (other process) | generated `Stub.Proxy` (client side) | **remote** — marshals across processes |
+| `ContentResolver` (≈) | CRUD over a `Uri` | another app's `ContentProvider` | `ContentResolver` / `ContentProviderClient` | **remote + protection (≈)** — wraps Binder `IContentProvider` proxy with a higher‑level API |
+| `by lazy { }` (✅) | the property's type | the expensive object | the generated `Lazy` delegate | **virtual** — delays creation transparently on property access |
+| Dagger `Lazy<T>` (≈) | `T` (via `.get()`) | the graph‑built instance | `Lazy<T>` wrapper | **virtual (≈)** — defers creation until `.get()`, though it exposes `Lazy<T>` rather than implementing `T` directly |
+| `ViewStub` (≈) | (a placeholder `View`) | the heavy inflated layout | `ViewStub` itself | **virtual‑ish (≈)** — defers inflation |
 
 **The test for any row:** the proxy exposes the **same interface** as the real thing —
 so the caller can't tell them apart — and its job is to **control access** (delay it,
 send it elsewhere, check permission), *not* to add features (that's Decorator).
+
+### Proxy vs Decorator vs Facade
+- **Proxy** — *same* interface, controls **access** (you don't add new behavior for
+  the client; you gate/optimize it).
+- **Decorator** — *same* interface, **adds** behavior/features.
+- **Facade** — *new, simpler* interface over many classes.
 
 ### ✅ When to use
 - **Lazy‑load** a heavy resource (image, connection) only when needed.
@@ -1353,11 +1595,11 @@ send it elsewhere, check permission), *not* to add features (that's Decorator).
 2. ✅ **AIDL / `Binder` IPC** — the generated **`Stub.Proxy`** runs on the **client**
    and forwards calls across processes; the **service implements the `Stub`**. (Many
    guides get this backwards — client = Proxy, server = Stub.)
-3. ✅ **`ContentResolver` / `ContentProviderClient`** — the client‑side **proxy** to a
-   `ContentProvider` in another app/process. *(The `ContentProvider` itself is the
+3. ≈ **`ContentResolver` / `ContentProviderClient`** — the client‑side wrapper around the Binder `IContentProvider` **proxy** to a
+   `ContentProvider` in another app/process (tagged `≈` because `ContentResolver` exposes a higher‑level API rather than implementing `IContentProvider` directly). *(The `ContentProvider` itself is the
    server component, not the proxy.)*
-4. ✅ **`by lazy { }`** and Dagger **`Lazy<T>`** — virtual proxies that defer creating
-   a heavy object until first `get()`/access.
+4. ✅ **`by lazy { }`** and ≈ Dagger **`Lazy<T>`** — virtual proxies that defer creating
+   a heavy object until first property access / `.get()` (Dagger `Lazy<T>` is tagged `≈` because callers invoke `.get()` rather than calling `T`'s interface directly).
 5. ≈ **`ViewStub`** — a lightweight placeholder that lazily inflates a heavy layout
    on demand. Proxy‑*like* (lazy), but it replaces itself rather than transparently
    forwarding the inflated view's interface.
@@ -1368,14 +1610,7 @@ send it elsewhere, check permission), *not* to add features (that's Decorator).
 8. ↔ **`getSystemService()`** — a **Service Locator** returning managers; individual
    managers may themselves talk to system services via `Binder` proxies.
 9. ↔ **`WeakReference`/`SoftReference`** — reference containers, not proxies.
-10. ↔ **Mockito mocks** — modern Mockito generates subclasses via **Byte Buddy**, not
-    primarily `Proxy.newProxyInstance` (only JDK‑proxy for interfaces in some paths).
-
-### Proxy vs Decorator vs Facade
-- **Proxy** — *same* interface, controls **access** (you don't add new behavior for
-  the client; you gate/optimize it).
-- **Decorator** — *same* interface, **adds** behavior/features.
-- **Facade** — *new, simpler* interface over many classes.
+10. ≈ **Mockito mocks** — on Android (`mockito-android`) and modern JVM Mockito, Mockito generates dynamic subclass/Byte Buddy proxies at runtime to intercept method calls.
 
 ### Kotlin shortcut
 `by lazy { }` is a built‑in, thread‑safe virtual proxy for a single property:

@@ -1,14 +1,10 @@
 # 09 · Java Reference — The Same Patterns in Java
 
-> The rest of this guide is **Kotlin‑first**, because that's the modern Android
-> default. But plenty of Android code is still Java, interviews still ask in Java,
-> and **seeing the Java version teaches you what Kotlin is doing for you.**
->
-> This chapter shows the **10 patterns where Java and Kotlin differ most**, side by
-> side. If a pattern isn't here, its Java version is a near‑mechanical translation
-> of the Kotlin one.
+> **Even if your app codebase is 100% Kotlin, you still read and interact with Java design patterns every single day — because the foundational Android SDK (`View`, `Activity`, `RecyclerView`, `AlertDialog`, `Handler`, and `java.io.InputStream`) is written in Java.**
+> Whenever you Ctrl+Click into an Android framework class, maintain a brownfield module, design a Kotlin library consumed by Java callers, or sit in a whiteboard interview, you are looking at explicit Java pattern ceremony. Seeing the exact same 10 patterns in Java reveals *why* the Android SDK looks the way it does and what the Kotlin compiler writes behind the scenes for you.
 
 **In this chapter:**
+[Java-to-Kotlin Jargon Translator](#plain-english-java-to-kotlin-jargon-translator) ·
 [Singleton](#singleton-in-java) ·
 [Builder](#builder-in-java) ·
 [Factory Method](#factory-method-in-java) ·
@@ -23,12 +19,29 @@
 
 ---
 
+## Plain-English Java-to-Kotlin Jargon Translator
+
+When reading Android SDK source code or legacy Java modules, you will encounter these seven Java-specific terms constantly:
+
+| Java Term | Plain-English Meaning | Kotlin Equivalent / How It Translates |
+|---|---|---|
+| **`volatile`** | A field modifier telling the CPU and JVM: *"Establish a happens-before memory barrier: every constructor write initializing the object must complete **before** its reference is published to `volatile`, and readers always see the latest value."* | **`@Volatile`** annotation on a property (`@Volatile private var instance: AppDatabase? = null`). |
+| **`synchronized`** | A mutual-exclusion lock ensuring only one thread at a time can enter a block or method guarding shared state. | **`synchronized(lock) { ... }`** inline function or `@Synchronized` method annotation (or coroutines `Mutex`). |
+| **Checked exception** | An exception (`IOException`, `CloneNotSupportedException`) that the Java compiler forces callers to either `catch` or declare with `throws` in the method signature. | Kotlin has **no checked exceptions**; use `@Throws(IOException::class)` on Kotlin functions only when Java callers need to `catch` them. |
+| **Raw type** | Using a generic class without its type parameter (`List` instead of `List<String>`), sacrificing compile-time type safety for Java 1.4 backward compatibility. | Forbidden in Kotlin — you must specify `List<Any?>` or star-projection `List<*>`. |
+| **SAM / Functional interface** | An interface with a **Single Abstract Method** (`Runnable`, `View.OnClickListener`, `Callable<T>`) that Java 8+ and Kotlin can instantiate using a concise lambda `{ ... }`. | Java SAM interfaces convert to lambdas automatically in Kotlin; for Kotlin-defined interfaces, declare **`fun interface`**. |
+| **Defensive copy** | Cloning a mutable collection passed into or out of a constructor (`new ArrayList<>(input)`) so the caller cannot mutate your internal list after construction. | In Kotlin, `toList()` creates a defensive read-only copy; Java requires `List.copyOf(input)` or `Collections.unmodifiableList(new ArrayList<>(input))`. |
+| **Marker interface** | An empty interface with zero methods (`Serializable`, `Cloneable`, `RandomAccess`) used solely as a runtime `instanceof` tag for the JVM. | Same concept when interoperating with the JVM, though modern Kotlin prefers annotations (`@Serializable`) or `sealed` hierarchies. |
+
+> 🧠 **Reframe:** When you read Java SDK classes like `AlertDialog.Builder` or `BufferedInputStream`, you are looking at the **manual source-code expansion** of features Kotlin baked into its compiler (`named arguments`, `by` delegation, `data class.copy()`, and `object`).
+
+---
+
 ## Singleton in Java
 
-Kotlin gives you `object Foo { }`. Java makes you do it by hand — and there are
-**three correct ways**, each with trade‑offs.
+Kotlin gives you `object Analytics { }` in one line. In Java, writing a thread-safe [Singleton](03-creational-patterns.md#singleton) by hand requires understanding how the JVM initializes classes and how CPU instruction reordering affects multi-threaded memory visibility. There are **three correct ways** in Java, each with distinct trade-offs.
 
-### 1. Enum singleton (safest — Effective Java's recommendation)
+### 1. Enum singleton (safest when no runtime parameters are needed)
 
 ```java
 public enum AnalyticsTracker {
@@ -36,9 +49,9 @@ public enum AnalyticsTracker {
 
     private final AtomicInteger eventCount = new AtomicInteger();
 
-    public void track(String event) {
-        int n = eventCount.incrementAndGet();
-        Log.d("Analytics", event + " (" + n + ")");
+    public void track(String eventName) {
+        int currentCount = eventCount.incrementAndGet();
+        Log.d("Analytics", eventName + " (#" + currentCount + ")");
     }
 }
 
@@ -46,395 +59,484 @@ public enum AnalyticsTracker {
 AnalyticsTracker.INSTANCE.track("screen_view");
 ```
 
-✅ Thread‑safe, lazy‑ish, and **immune to reflection and serialization attacks** —
-the only form that can't be broken into creating a second instance.
+✅ **Why Joshua Bloch (*Effective Java* Item 3) recommends it:** Guaranteed thread-safe by JVM enum initialization, and it is the **only** singleton form that is immune to both **reflection attacks** (`Constructor.newInstance()` throws `IllegalArgumentException` on enums) and **serialization duplication**.
 
-### 2. Double‑checked locking (when you need a runtime argument, e.g. `Context`)
+### 2. Double‑checked locking (when initialization requires a runtime parameter like `Context`)
 
 ```java
 public final class AppDatabase {
-    // `volatile` is REQUIRED — without it another thread can see a
-    // partially-constructed object due to instruction reordering.
+    // `volatile` is REQUIRED — establishes a happens-before memory barrier so
+    // no thread ever observes a non-null reference to a half-constructed object.
     private static volatile AppDatabase instance;
 
-    private AppDatabase(Context context) { /* ... */ }
+    private AppDatabase(Context appContext) { /* initialize SQLite tables */ }
 
     public static AppDatabase getInstance(Context context) {
-        AppDatabase local = instance;              // local read = fewer volatile reads
-        if (local == null) {
+        AppDatabase localRef = instance;           // single volatile read on the fast path
+        if (localRef == null) {
             synchronized (AppDatabase.class) {
-                local = instance;
-                if (local == null) {
-                    // ALWAYS applicationContext — never an Activity (leak!)
-                    instance = local = new AppDatabase(context.getApplicationContext());
+                localRef = instance;
+                if (localRef == null) {
+                    // ALWAYS extract applicationContext — holding an Activity leaks the screen!
+                    instance = localRef = new AppDatabase(context.getApplicationContext());
                 }
             }
         }
-        return local;
+        return localRef;
     }
 }
 ```
 
-### 3. Initialization‑on‑demand holder (lazy, no synchronization cost)
+> 💡 **Why copy `instance` into `AppDatabase localRef`?** Reading a `volatile` field forces a CPU memory-barrier read every time. Caching `instance` in a local stack variable `localRef` reduces the fast path (when the singleton is already initialized) from two volatile reads (`if (instance != null) return instance;`) down to **one**.
+
+### 🔍 Step-by-Step Thread Race Trace: Why Naive Singleton Fails and Why `volatile` Is Mandatory
+
+Why can't you just write `if (instance == null) instance = new AppDatabase(ctx);` or omit `volatile` from `AppDatabase` above? Because two things go wrong across threads:
+1. **Race condition (without `synchronized`):** Thread A and Thread B both read `instance == null` at the same microsecond and construct **two separate databases**.
+2. **Half-constructed object visibility (with `synchronized`, but WITHOUT `volatile`):** Even inside a `synchronized` block, `instance = localRef = new AppDatabase(ctx)` is **not atomic** at the CPU/JIT level — it compiles into three steps:
+   - `Step A`: Allocate raw memory for `AppDatabase` at heap address `@5f0`.
+   - `Step B`: Run `AppDatabase` constructor to initialize fields (`sqliteOpenHelper = ...`).
+   - `Step C`: Write address `@5f0` into the static `instance` field.
+   Without `volatile`, the JIT compiler and CPU are legally allowed to **reorder `Step C` before `Step B`**!
+
+| Time | Thread A (Initializer) | Thread B (Concurrent Reader) | Value of `instance` | What Goes Wrong Without `volatile` |
+|---:|---|---|---|---|
+| `T1` | Enters `getInstance()`, reads `localRef = instance` (`null`), acquires `synchronized` lock | — | `null` | Thread A is inside the lock constructing the singleton. |
+| `T2` | Allocates `@5f0` (**Step A**) and **reorders Step C before Step B**: writes `@5f0` to `instance` *before* constructor finishes! | — | **`@5f0` (fields still `null`!)** | Memory pointer is published before internal fields are initialized. |
+| `T3` | *(Still running `AppDatabase` constructor on `@5f0`...)* | Calls `getInstance()`, reads `localRef = instance` and checks outer `if (localRef == null)` **outside the lock** → sees `@5f0 != null`! | `@5f0` (half-built) | **💥 Crash!** Thread B returns `localRef` (`@5f0`) immediately and calls `db.query()`, crashing with `NullPointerException` on an uninitialized internal field. |
+| `T4` | **🟢 Fix with `volatile`:** Hardware write barrier forbids reordering Step C before Step B. | Sees `localRef == null` until Step B is 100% complete, then blocks on `synchronized` or reads fully constructed `@5f0`. | `@5f0` (fully built) | Safe publication guaranteed by the Java Memory Model (JMM happens-before edge). |
+
+### 3. Initialization‑on‑demand holder idiom (lazy + zero lock overhead when no args are needed)
 
 ```java
-public final class Config {
-    private Config() {}
+public final class AppConfig {
+    private AppConfig() {}
 
-    private static class Holder {           // loaded only on first access
-        static final Config INSTANCE = new Config();
+    private static final class Holder {            // NOT initialized until getInstance() is called!
+        static final AppConfig INSTANCE = new AppConfig();
     }
 
-    public static Config getInstance() { return Holder.INSTANCE; }
+    public static AppConfig getInstance() {
+        return Holder.INSTANCE;
+    }
 }
 ```
 
-The JVM guarantees class initialization is thread‑safe, so this is lazy **and**
-lock‑free. Use it when there's no constructor argument.
+Because the JVM defers **initializing** the inner `Holder` class until `getInstance()` is called (`Holder.INSTANCE`), you get lazy initialization **and** lock-free reads after the first call.
 
-> **Kotlin equivalent:** `object Config` (≈ #3) or `companion object` with
-> `@Volatile` + `synchronized` (≈ #2). Kotlin has no direct enum‑singleton idiom,
-> but `object` is not reflection‑proof either.
+> **Kotlin equivalent:** `object AppConfig` compiles to the static initializer pattern; for parameterized singletons like `Room.databaseBuilder(context)`, prefer Hilt `@Singleton` or a `companion object` with `@Volatile` + `synchronized`.
 
 ---
 
 ## Builder in Java
 
-Java has **no named or default arguments**, which is exactly why the Builder pattern
-is so common in the Android SDK — the SDK is Java‑first.
+Java has **no named arguments and no default parameter values**. Without [Builder](03-creational-patterns.md#builder), with 6 optional parameters, covering every combination via overloaded constructors would require $2^6 = 64$ signatures (or a 7-constructor telescoping chain where callers pass meaningless `null`/`false` placeholders), or mutating setters that leave the object in an inconsistent half-built state. That forcing constraint is why `AlertDialog.Builder`, `NotificationCompat.Builder`, and `OkHttpClient.Builder` are everywhere in the Android SDK.
 
 ```java
-public final class Pizza {
+public final class PizzaOrder {
     private final String size;
-    private final boolean cheese;
+    private final boolean extraCheese;
     private final List<String> toppings;
 
-    private Pizza(Builder b) {
-        this.size = b.size;
-        this.cheese = b.cheese;
-        this.toppings = Collections.unmodifiableList(new ArrayList<>(b.toppings)); // defensive copy
+    private PizzaOrder(Builder builder) {
+        this.size = builder.size;
+        this.extraCheese = builder.extraCheese;
+        // Defensive copy + unmodifiable wrapper: mutating the Builder later cannot mutate this PizzaOrder!
+        this.toppings = Collections.unmodifiableList(new ArrayList<>(builder.toppings));
     }
 
     public static final class Builder {
-        private final String size;                 // required
-        private boolean cheese = true;             // optional w/ default
+        private final String size;                 // required parameter in Builder constructor
+        private boolean extraCheese = true;        // optional parameter with sensible default
         private final List<String> toppings = new ArrayList<>();
 
-        public Builder(String size) { this.size = size; }
+        public Builder(String size) {
+            this.size = Objects.requireNonNull(size, "size must not be null");
+        }
 
-        public Builder cheese(boolean on)    { this.cheese = on; return this; }
-        public Builder addTopping(String t)  { this.toppings.add(t); return this; }
+        public Builder extraCheese(boolean enabled) {
+            this.extraCheese = enabled;
+            return this;                           // returns `this` for fluent chaining
+        }
 
-        public Pizza build() { return new Pizza(this); }   // validate here if needed
+        public Builder addTopping(String topping) {
+            this.toppings.add(Objects.requireNonNull(topping));
+            return this;
+        }
+
+        public PizzaOrder build() {
+            return new PizzaOrder(this);           // validate cross-field invariants here
+        }
     }
 }
 
-// Usage — reads like named arguments:
-Pizza pizza = new Pizza.Builder("L")
+// Usage — reads like named arguments in Java:
+PizzaOrder dinnerOrder = new PizzaOrder.Builder("Large")
         .addTopping("mushroom")
-        .cheese(false)
+        .extraCheese(false)
         .build();
 ```
 
-Note `return this;` on every setter — that's what Kotlin's `apply { }` gives you for
-free, and the defensive copy that prevents a reused Builder from mutating a built
-Pizza.
-
-> **Why Kotlin often skips this:** `Pizza(size = "L", cheese = false)` with default
-> arguments does the same job in one line. But **keep the Builder if Java callers
-> use your API** — they can't see Kotlin's named/default args.
+> **Why Kotlin often skips this:** `PizzaOrder(size = "Large", extraCheese = false, toppings = listOf("mushroom"))` with default arguments achieves the exact same readability and immutability in 4 lines. *(Note: in Kotlin, if a `data class` takes a collection like `val toppings: List<String>`, calling `toppings.toList()` creates a defensive copy if callers might pass a `MutableList`.)*
+> **Interop tip:** If you write a Kotlin class that **Java callers** also construct, either annotate your constructor with `@JvmOverloads` (for simple defaults) or keep an explicit `Builder` / `@JvmStatic` factory — Java code cannot use Kotlin's `name = value` syntax.
 
 ---
 
 ## Factory Method in Java
 
+[Factory Method](03-creational-patterns.md#factory-method) lets a base class define a workflow (`show()`) while deferring *which concrete object gets instantiated* to subclasses (`createButton()`). In Android, `RecyclerView.Adapter.onCreateViewHolder()` and `FragmentFactory.instantiate()` follow this exact structure.
+
 ```java
-interface Button { String render(); }
+public interface DialogButton {
+    String render();
+}
 
-class TextButton  implements Button { public String render() { return "[ OK ]"; } }
-class ImageButton implements Button { public String render() { return "[img]"; } }
+public final class TextDialogButton implements DialogButton {
+    @Override public String render() { return "[ Confirm ]"; }
+}
 
-abstract class Screen {
-    protected abstract Button createButton();      // the factory method
+public final class IconDialogButton implements DialogButton {
+    @Override public String render() { return "[ ✔️ ]"; }
+}
 
-    public void show() {                           // never changes
-        System.out.println("Rendering " + createButton().render());
+public abstract class BaseDialogScreen {
+    // The Factory Method: subclasses decide which concrete product to instantiate
+    protected abstract DialogButton createPrimaryButton();
+
+    public final void renderScreen() {
+        DialogButton actionButton = createPrimaryButton();
+        System.out.println("Rendering dialog with: " + actionButton.render());
     }
 }
 
-class AccessibleScreen extends Screen {
-    @Override protected Button createButton() { return new TextButton(); }
+public final class AccessibleDialogScreen extends BaseDialogScreen {
+    @Override
+    protected DialogButton createPrimaryButton() {
+        return new TextDialogButton();
+    }
 }
 ```
 
-Nearly identical to Kotlin — inheritance‑based creation translates directly.
+> **Kotlin equivalent:** Identical when using subclassing, or simplified by passing a factory lambda `val createButton: () -> DialogButton` into `BaseDialogScreen`'s constructor ([Composition over Inheritance](01-oop-concepts.md#composition-over-inheritance)).
 
 ---
 
 ## Observer in Java
 
-Before `LiveData`/`Flow`, this was hand‑written everywhere. Note the **explicit
-unsubscribe**, which is where the classic Android leak comes from.
+Before `LiveData` and Kotlin `StateFlow`, every Android data source wrote the [Observer pattern](05-behavioral-patterns.md#observer) by hand (`addOnScrollListener`, `Context.registerReceiver(...)`, `addTextChangedListener`). Pay close attention to **thread safety during iteration** and the **mandatory `unsubscribe()` call**.
 
 ```java
-public interface Observer { void onUpdate(int value); }
+@FunctionalInterface
+public interface StockPriceObserver {
+    void onPriceChanged(int priceCents);
+}
 
-public class Counter {
-    // CopyOnWriteArrayList avoids ConcurrentModificationException when an
-    // observer unsubscribes from inside onUpdate().
-    private final List<Observer> observers = new CopyOnWriteArrayList<>();
-    private int count;
+public final class StockTicker {
+    // CopyOnWriteArrayList prevents ConcurrentModificationException if an observer
+    // calls unsubscribe() from inside its own onPriceChanged() callback!
+    private final List<StockPriceObserver> observers = new CopyOnWriteArrayList<>();
+    private int latestPriceCents;
 
-    public void subscribe(Observer o)   { observers.add(o); }
-    public void unsubscribe(Observer o) { observers.remove(o); }   // MUST be called!
+    public void subscribe(StockPriceObserver observer) {
+        observers.add(Objects.requireNonNull(observer));
+    }
 
-    public void increment() {
-        count++;
-        for (Observer o : observers) o.onUpdate(count);
+    public void unsubscribe(StockPriceObserver observer) {
+        observers.remove(observer);                // MUST be called in onStop() / onDestroy()!
+    }
+
+    public void updatePrice(int newPriceCents) {
+        this.latestPriceCents = newPriceCents;
+        for (StockPriceObserver observer : observers) {
+            observer.onPriceChanged(newPriceCents);
+        }
     }
 }
 
-// Java 8 lambda (interface has one method):
-counter.subscribe(value -> textView.setText(String.valueOf(value)));
+// Java 8+ SAM lambda subscription:
+StockPriceObserver priceListener = priceCents -> priceView.setText(priceCents + "¢");
+ticker.subscribe(priceListener);
+// Later in Activity.onStop():
+ticker.unsubscribe(priceListener);
 ```
 
-⚠️ **The leak:** an anonymous inner class / lambda capturing `this` (your Activity)
-keeps the Activity alive as long as the `Counter` holds it. Jetpack's `LiveData` and
-`repeatOnLifecycle` exist precisely to automate this unsubscribe.
-
-> **Kotlin equivalent:** `LiveData`, `StateFlow`, or `fun interface Observer` +
-> lambda (see [Observer](05-behavioral-patterns.md#observer)).
+> ⚠️ **The classic Android memory leak:** An anonymous inner class or lambda `priceCents -> priceView.setText(...)` implicitly captures `this` (the enclosing `Activity`). If you pass an inline lambda to `subscribe(...)` without saving it in a field to pass to `unsubscribe(...)` in `onStop()`, the `StockTicker` holds your destroyed `Activity` in memory forever. Jetpack's `LiveData` and `Lifecycle.repeatOnLifecycle` were created specifically to automate this unsubscription.
 
 ---
 
 ## Strategy in Java
 
+[Strategy](05-behavioral-patterns.md#strategy) defines a family of interchangeable algorithms behind a common interface so the caller can swap behavior at runtime (like `RecyclerView.LayoutManager` or `TimeInterpolator`).
+
 ```java
-public interface SortStrategy {
-    List<Integer> sort(List<Integer> input);
+@FunctionalInterface
+public interface CompressionStrategy {
+    byte[] compress(byte[] rawPayload);
 }
 
-public class DataProcessor {
-    private SortStrategy strategy;
+public final class BackupUploader {
+    private CompressionStrategy strategy;
 
-    public DataProcessor(SortStrategy strategy) { this.strategy = strategy; }
-    public void setStrategy(SortStrategy s)     { this.strategy = s; }
+    public BackupUploader(CompressionStrategy initialStrategy) {
+        this.strategy = Objects.requireNonNull(initialStrategy);
+    }
 
-    public List<Integer> process(List<Integer> data) { return strategy.sort(data); }
+    public void setStrategy(CompressionStrategy updatedStrategy) {
+        this.strategy = Objects.requireNonNull(updatedStrategy);
+    }
+
+    public byte[] preparePayload(byte[] rawData) {
+        return strategy.compress(rawData);
+    }
 }
 
-// Java 8+: a lambda satisfies the single-method interface
-DataProcessor p = new DataProcessor(list -> {
-    List<Integer> copy = new ArrayList<>(list);
-    Collections.sort(copy);
-    return copy;
-});
+// Pre-Java 8 required a separate named class per strategy (GzipStrategy, ZipStrategy).
+// In Java 8+, any interface with a single abstract method (SAM) can be implemented with a
+// lambda or method reference; @FunctionalInterface is an optional compiler check that
+// prevents someone from accidentally adding a second abstract method later:
+BackupUploader uploader = new BackupUploader(rawBytes -> GzipCodec.encode(rawBytes));
 ```
 
-Pre‑Java‑8 you needed a full class per strategy — which is why old codebases have
-`QuickSortStrategy`, `BubbleSortStrategy`, etc. Kotlin collapses this to a
-`(List<Int>) -> List<Int>` function type.
+> **Kotlin equivalent:** A function parameter `val compress: (ByteArray) -> ByteArray` or a `fun interface CompressionStrategy` when a named domain type aids readability.
 
 ---
 
 ## Decorator in Java
 
-Java has **no `by` delegation**, so you must forward every method by hand — this is
-the boilerplate Kotlin removes.
+Java has **no class delegation (`by`) keyword**, so writing a [Decorator](04-structural-patterns.md#decorator) in Java requires creating an abstract wrapper class that manually forwards every single interface method to the wrapped instance.
 
 ```java
-public interface Coffee {
-    double cost();
-    String desc();
+public interface CoffeeOrder {
+    int costCents();
+    String description();
 }
 
-public class SimpleCoffee implements Coffee {
-    public double cost() { return 2.0; }
-    public String desc() { return "Coffee"; }
+public final class Espresso implements CoffeeOrder {
+    @Override public int costCents()   { return 250; }
+    @Override public String description() { return "Espresso"; }
 }
 
-// Base decorator: forwards EVERY method manually
-public abstract class CoffeeDecorator implements Coffee {
-    protected final Coffee wrapped;
-    protected CoffeeDecorator(Coffee wrapped) { this.wrapped = wrapped; }
+// Base decorator: must manually forward EVERY method of CoffeeOrder
+public abstract class CoffeeDecorator implements CoffeeOrder {
+    protected final CoffeeOrder wrappedOrder;
 
-    public double cost() { return wrapped.cost(); }   // manual forwarding
-    public String desc() { return wrapped.desc(); }   // manual forwarding
+    protected CoffeeDecorator(CoffeeOrder wrappedOrder) {
+        this.wrappedOrder = Objects.requireNonNull(wrappedOrder);
+    }
+
+    @Override public int costCents()      { return wrappedOrder.costCents(); }
+    @Override public String description() { return wrappedOrder.description(); }
 }
 
-public class Milk extends CoffeeDecorator {
-    public Milk(Coffee c) { super(c); }
-    @Override public double cost() { return super.cost() + 0.5; }
-    @Override public String desc() { return super.desc() + " + Milk"; }
+public final class OatMilkDecorator extends CoffeeDecorator {
+    public OatMilkDecorator(CoffeeOrder wrappedOrder) { super(wrappedOrder); }
+
+    @Override public int costCents()      { return super.costCents() + 75; }
+    @Override public String description() { return super.description() + " + Oat Milk"; }
 }
 
-Coffee order = new Milk(new SimpleCoffee());
+CoffeeOrder morningCoffee = new OatMilkDecorator(new Espresso());
 ```
 
-With 20 interface methods you'd write 20 forwarding methods. Kotlin:
-`class Milk(private val c: Coffee) : Coffee by c` — done.
-
-> This is why `java.io` (`BufferedInputStream(new FileInputStream(...))`) looks the
-> way it does — it's the canonical Java decorator chain.
+Now consider Android's `Context`, which is an **abstract class** with **100+ methods**: in the Android SDK, `ContextWrapper` had to manually write 100+ forwarding methods (`mBase.getResources()`, `mBase.startActivity()`, etc.) so subclasses like `Activity` can override just one or two. Because Kotlin's `by` delegation works on **interfaces** (such as `Window.Callback` or your own `Repository` interface) rather than abstract classes, designing extensible contracts as interfaces lets Kotlin (`class OatMilkDecorator(private val wrapped: CoffeeOrder) : CoffeeOrder by wrapped`) delete that wrapper boilerplate completely.
 
 ---
 
 ## Adapter in Java
 
-```java
-// What our code wants:
-public interface JsonSource { String toJson(); }
+[Adapter](04-structural-patterns.md#adapter) wraps an existing class with an incompatible interface (`LegacyXmlTelemetry`) so it satisfies the target interface your client code expects (`JsonTelemetrySource`).
 
-// Third-party class we can't change:
-public class LegacyXmlData {
-    private final String xml;
-    public LegacyXmlData(String xml) { this.xml = xml; }
-    public String asXmlString() { return xml; }
+```java
+// Target interface our modern analytics pipeline expects:
+public interface JsonTelemetrySource {
+    String readJsonPayload();
 }
 
-// Adapter translates one into the other:
-public class XmlToJsonAdapter implements JsonSource {
-    private final LegacyXmlData legacy;
-    public XmlToJsonAdapter(LegacyXmlData legacy) { this.legacy = legacy; }
+// Adaptee: third-party or legacy SDK class we cannot modify:
+public final class LegacyXmlTelemetry {
+    private final String rawXml;
+    public LegacyXmlTelemetry(String rawXml) { this.rawXml = rawXml; }
+    public String exportXml() { return rawXml; }
+}
 
-    @Override public String toJson() {
-        return "{ \"raw\": \"" + legacy.asXmlString() + "\" }";
+// Adapter: bridges LegacyXmlTelemetry -> JsonTelemetrySource
+public final class XmlToJsonTelemetryAdapter implements JsonTelemetrySource {
+    private final LegacyXmlTelemetry legacySource;
+
+    public XmlToJsonTelemetryAdapter(LegacyXmlTelemetry legacySource) {
+        this.legacySource = Objects.requireNonNull(legacySource);
+    }
+
+    @Override
+    public String readJsonPayload() {
+        // Illustrative escaping; use org.json.JSONObject.quote(xml) in production
+        return "{ \"legacyXml\": " + org.json.JSONObject.quote(legacySource.exportXml()) + " }";
     }
 }
 ```
 
-Structurally identical to Kotlin — Adapter needs a real class in both languages
-(Kotlin extension functions cover only the *stateless* conversion case).
+> **Kotlin equivalent:** Structurally identical when stateful or implementing an interface (`class XmlToJsonTelemetryAdapter(private val legacySource: LegacyXmlTelemetry) : JsonTelemetrySource`), or a 1-line extension function `fun LegacyXmlTelemetry.toJsonPayload(): String` when only a stateless conversion is needed.
 
 ---
 
 ## Prototype in Java
 
-Java's `Cloneable` is famously broken; this shows why Kotlin's `copy()` is a relief.
+Java's built-in `Cloneable` mechanism for the [Prototype pattern](03-creational-patterns.md#prototype) is a notorious design mistake from Java 1.0 — seeing its flaws explains why Effective Java (Item 13) tells Java developers to avoid `Cloneable` and why Kotlin replaced it with `data class.copy()`.
 
 ```java
-public class Enemy implements Cloneable {
-    private int hp;
-    private List<String> items;      // mutable reference!
+// 🔴 Legacy Java Cloneable — brittle and error-prone:
+public final class EnemyPrototype implements Cloneable {
+    private int hitPoints;
+    private List<String> inventory;                // mutable reference!
+
+    public EnemyPrototype(int hitPoints, List<String> inventory) {
+        this.hitPoints = hitPoints;
+        this.inventory = new ArrayList<>(inventory);
+    }
 
     @Override
-    public Enemy clone() {
+    public EnemyPrototype clone() {
         try {
-            Enemy copy = (Enemy) super.clone();   // SHALLOW: shares `items`
-            copy.items = new ArrayList<>(this.items);  // deep-copy manually
-            return copy;
-        } catch (CloneNotSupportedException e) {
-            throw new AssertionError(e);          // can't happen: we implement Cloneable
+            EnemyPrototype cloned = (EnemyPrototype) super.clone(); // shallow field-by-field copy
+            cloned.inventory = new ArrayList<>(this.inventory);     // MUST deep-copy mutable fields manually!
+            return cloned;
+        } catch (CloneNotSupportedException impossible) {
+            throw new AssertionError(impossible);
         }
+    }
+
+    // 🟢 Idiomatic Java alternative: an explicit Copy Constructor (or static copyOf factory)
+    public EnemyPrototype(EnemyPrototype source) {
+        this.hitPoints = source.hitPoints;
+        this.inventory = new ArrayList<>(source.inventory);
     }
 }
 ```
 
-Problems: `Cloneable` is a **marker interface with no `clone()` method**,
-`Object.clone()` is `protected`, it **bypasses constructors**, it throws a checked
-exception, and it's shallow by default. **Prefer a copy constructor:**
+**Why `Cloneable` is broken in Java:**
+1. `Cloneable` is an empty **marker interface** — it doesn't even declare a `clone()` method!
+2. `Object.clone()` is `protected` and returns `Object`, forcing an unchecked cast and a `try/catch (CloneNotSupportedException)` block.
+3. `super.clone()` allocates memory **without calling any constructor**, breaking `final` field invariants if you need deep copies.
 
-```java
-public Enemy(Enemy other) {
-    this.hp = other.hp;
-    this.items = new ArrayList<>(other.items);
-}
-```
-
-> **Kotlin equivalent:** `data class Enemy(...)` → `enemy.copy(hp = 500)`. Still
-> shallow, but with none of the `Cloneable` footguns.
+> **Kotlin equivalent:** `data class Enemy(val hitPoints: Int, val inventory: List<String>)` with `enemy.copy(hitPoints = 200)` — uses normal constructors, preserves immutability, and requires zero casts or checked exceptions.
 
 ---
 
 ## Command in Java
 
+[Command](05-behavioral-patterns.md#command) packages an action and its receiver parameters into a standalone object that can be queued, logged, serialized, or undone (like Android's `Handler.post(Runnable)` or `WorkManager` jobs).
+
 ```java
-public interface Command {
+public interface EditorCommand {
     void execute();
     void undo();
 }
 
-public class AddTextCommand implements Command {
-    private final StringBuilder doc;
-    private final String text;
+public final class AppendTextCommand implements EditorCommand {
+    private final StringBuilder documentBuffer;
+    private final String insertedText;
 
-    public AddTextCommand(StringBuilder doc, String text) {
-        this.doc = doc; this.text = text;
+    public AppendTextCommand(StringBuilder documentBuffer, String insertedText) {
+        this.documentBuffer = Objects.requireNonNull(documentBuffer);
+        this.insertedText = Objects.requireNonNull(insertedText);
     }
 
-    @Override public void execute() { doc.append(text); }
-    @Override public void undo()    { doc.setLength(doc.length() - text.length()); }
+    @Override
+    public void execute() {
+        documentBuffer.append(insertedText);
+    }
+
+    @Override
+    public void undo() {
+        int startIndex = documentBuffer.length() - insertedText.length();
+        documentBuffer.delete(startIndex, documentBuffer.length());
+    }
 }
 
-public class Invoker {
-    private final Deque<Command> history = new ArrayDeque<>();
+public final class CommandHistoryInvoker {
+    private final Deque<EditorCommand> undoStack = new ArrayDeque<>();
 
-    public void run(Command c) { c.execute(); history.push(c); }
-    public void undoLast()     { if (!history.isEmpty()) history.pop().undo(); }
+    public void runCommand(EditorCommand command) {
+        command.execute();
+        undoStack.push(command);
+    }
+
+    public void undoLast() {
+        if (!undoStack.isEmpty()) {
+            undoStack.pop().undo();
+        }
+    }
 }
 ```
 
-`Runnable` is Java's built‑in single‑method Command — which is why
-`handler.post(runnable)` and `executor.execute(runnable)` are Command in disguise.
+> **Kotlin equivalent:** For one-way commands (`execute()` only), pass a `() -> Unit` lambda or `Runnable`. When you need paired `execute()` + `undo()` or serializable MVI intents, use an interface or `sealed interface EditorCommand`.
 
 ---
 
 ## State in Java
 
-Java has no `sealed interface` before Java 17 (and Android support lags), so state is
-usually an interface + classes, or an `enum` with abstract methods.
+Before Java 17 introduced `sealed interface` (and on older Android minSdk targets), Java modeled the [State pattern](05-behavioral-patterns.md#state) using either an interface hierarchy or an **`enum` with constant-specific method implementations** (**Effective Java Item 34 (*Use enums instead of int constants — constant-specific method implementations*)**):
 
 ```java
-// Enum-with-behavior: a compact Java state machine
-public enum PlayerState {
-    STOPPED { @Override public PlayerState onPlay() { return PLAYING; } },
-    PLAYING { @Override public PlayerState onPlay() { return PAUSED;  } },
-    PAUSED  { @Override public PlayerState onPlay() { return PLAYING; } };
+// Enum-with-behavior: immutable, thread-safe enum constants for a Java state machine
+public enum PlaybackState {
+    STOPPED {
+        @Override public PlaybackState onPlayPressed() { return PLAYING; }
+        @Override public PlaybackState onStopPressed() { return STOPPED; }
+    },
+    PLAYING {
+        @Override public PlaybackState onPlayPressed() { return PAUSED;  }
+        @Override public PlaybackState onStopPressed() { return STOPPED; }
+    },
+    PAUSED {
+        @Override public PlaybackState onPlayPressed() { return PLAYING; }
+        @Override public PlaybackState onStopPressed() { return STOPPED; }
+    };
 
-    public abstract PlayerState onPlay();
+    public abstract PlaybackState onPlayPressed();
+    public abstract PlaybackState onStopPressed();
 }
 
-public class Player {
-    private PlayerState state = PlayerState.STOPPED;
-    public void clickPlay() { state = state.onPlay(); }
+public final class AudioPlayerController {
+    private PlaybackState currentState = PlaybackState.STOPPED;
+
+    public void pressPlayOrPause() { currentState = currentState.onPlayPressed(); }
+    public void pressStop()        { currentState = currentState.onStopPressed(); }
+    public PlaybackState getState() { return currentState; }
 }
 ```
 
-> **Kotlin equivalent:** `sealed interface` + exhaustive `when` — the compiler then
-> *forces* you to handle every state, which the Java version can't guarantee for
-> class‑based states.
+> **Thread-safety note:** While the `PlaybackState` enum constants themselves are immutable and thread-safe, `AudioPlayerController.currentState` would still need `synchronized` or `AtomicReference<PlaybackState>` if mutated across multiple threads.
+> **Why Java `enum` State has a limit:** Every `enum` constant is a **singleton**, so `PLAYING` cannot hold per-instance data like `val currentTrackUrl: String` or `val bufferedPercent: Int`. In Kotlin, a **`sealed interface PlaybackState`** lets `data object Stopped` be a singleton while `data class Playing(val trackUrl: String)` carries state-specific data — with full compiler-checked `when` exhaustiveness.
 
 ---
 
 ## Java vs Kotlin at a glance
 
-| Pattern | Java effort | Kotlin shortcut | Lines saved |
-|---------|-------------|-----------------|-------------|
-| **Singleton** | enum / DCL + `volatile` / holder class | `object Foo` | ~10 |
-| **Builder** | full static nested Builder class | named + default args | ~25 |
-| **Prototype** | `Cloneable` pitfalls / copy ctor | `data class` + `copy()` | ~15 |
-| **Strategy** | interface + classes (or Java‑8 lambda) | function type `(T) -> R` | ~10 |
-| **Decorator** | manual forwarding of every method | `: Iface by delegate` | ~1 per method |
-| **Observer** | listener list + manual unsubscribe | `StateFlow` / `LiveData` | ~20 |
-| **Command** | interface + class per command | lambda `() -> Unit` | ~10 |
-| **State** | interface classes / enum w/ methods | `sealed interface` + `when` | ~10 + exhaustiveness |
-| **Null Object** | no‑op implementation class | `object NoOp : Iface` or `?.` | ~5 |
-| **Adapter / Factory / Composite** | ≈ same in both | — | ~0 |
+| Pattern | Java Implementation Ceremony | Kotlin Idiomatic Replacement | Boilerplate Removed |
+|---------|------------------------------|------------------------------|---------------------|
+| **[Singleton](03-creational-patterns.md#singleton)** | `enum INSTANCE` / DCL + `volatile` + `synchronized` / holder class | `object Analytics` | ~15 lines |
+| **[Builder](03-creational-patterns.md#builder)** | Static nested `Builder` class + fluent setters + defensive copies | Primary constructor with named + default arguments (or `@DslMarker` DSL) | ~30 lines |
+| **[Prototype](03-creational-patterns.md#prototype)** | Copy constructor (or broken `Cloneable` + checked exception) | `data class` + `.copy()` | ~15 lines |
+| **[Strategy](05-behavioral-patterns.md#strategy)** | `@FunctionalInterface` + implementing classes or Java 8 lambda | Function type `(T) -> R` or `fun interface` | ~10 lines |
+| **[Decorator](04-structural-patterns.md#decorator)** | Abstract wrapper class forwarding every interface method by hand | Class delegation `: Interface by delegate` | ~2 lines *per method* |
+| **[Observer](05-behavioral-patterns.md#observer)** | `CopyOnWriteArrayList<Listener>` + manual `unsubscribe()` | `StateFlow` / `Flow` + lifecycle-aware collection | ~25 lines + leak safety |
+| **[Command](05-behavioral-patterns.md#command)** | `Command` interface + concrete class per action | Lambda `() -> Unit` or `sealed interface` intent | ~10 lines |
+| **[State](05-behavioral-patterns.md#state)** | State interface + classes (or `enum` without per-state data) | `sealed interface` + `data class` + exhaustive `when` | ~15 lines + exhaustiveness |
+| **[Null Object](05-behavioral-patterns.md#null-object)** | Concrete no-op implementation class | `object NoOp : Interface` or null-safe `?.` / `?:` Elvis operator | ~10 lines |
+| **[Adapter](04-structural-patterns.md#adapter) / [Factory](03-creational-patterns.md#factory-method) / [Composite](04-structural-patterns.md#composite)** | Structural wrapper / inheritance hook / recursive tree | Same class structure (or stateless `fun Adaptee.toTarget()` extension) | ~0–5 lines |
 
 ### The takeaway
-**The patterns don't change — only the ceremony does.** Java needs explicit classes
-for things Kotlin expresses with a keyword or a function type. So:
+**The underlying design patterns never change — only the surface ceremony changes.** Java requires explicit structural scaffolding for mechanisms Kotlin expresses with a single keyword or function type:
 
-- Reading Java SDK source? Expect Builders, listener interfaces, and manual wrappers.
-- Writing Kotlin? Use the shortcut — but know it **is** the pattern, so you can name
-  it in a design discussion or interview.
-- Writing a Kotlin library **consumed from Java**? Keep the Builder and the explicit
-  interfaces; Java callers can't use named args, default args, or `by` delegation.
+- **Reading Android SDK source (`View.java`, `Activity.java`, `RecyclerView.java`)?** Expect static `Builder` classes, `On*Listener` interfaces, `ContextWrapper` manual forwarding, and bitmask flags.
+- **Writing modern Kotlin app code?** Reach for the lightweight Kotlin idiom (`object`, `by`, `data class.copy()`, `sealed interface`, `(T) -> R`), while knowing which GoF pattern it embodies so you can communicate clearly in design reviews and interviews.
+- **Publishing a Kotlin library or SDK consumed by Java callers?** Add `@JvmStatic`, `@JvmOverloads`, `@Throws`, or an explicit `Builder` so Java consumers get an ergonomic API too.
 
 ### 📚 Learn more
-- Java interop from Kotlin: <https://kotlinlang.org/docs/java-interop.html>
-- Calling Kotlin from Java: <https://kotlinlang.org/docs/java-to-kotlin-interop.html>
-- Kotlin for Java developers (Android): <https://developer.android.com/kotlin/learn>
+- Calling Java from Kotlin: <https://kotlinlang.org/docs/java-interop.html>
+- Calling Kotlin from Java (`@JvmStatic`, `@JvmOverloads`, `@Throws`): <https://kotlinlang.org/docs/java-to-kotlin-interop.html>
+- Kotlin for Java developers (Android official guide): <https://developer.android.com/kotlin/learn>
 
 ---
 

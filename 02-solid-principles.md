@@ -1,8 +1,7 @@
 # 02 · SOLID Principles
 
-> Five rules that turn [OOP concepts](01-oop-concepts.md) into code that survives
-> two years of feature requests. They are the *why* behind almost every design
-> pattern in this guide.
+> **SOLID is not five academic rules to recite in interviews — it is the diagnostic checklist that explains why a 2,000-line God `Activity` turns every 5-minute product request into a two-day regression hunt.**
+> Nobody wakes up intending to write an unmaintainable Android app; God Activities happen one innocent line at a time when networking, JSON parsing, discount math, SQLite queries, and `TextView` updates all land inside `onCreate()`. Each of the five SOLID principles names one specific structural smell and shows you exactly where to cut the tangle so your code survives two years of feature requests.
 >
 > **Attribution (often stated wrongly):** Robert C. Martin ("Uncle Bob") *collected
 > and popularised* these five — he didn't invent them all. **Open/Closed** comes from
@@ -13,6 +12,7 @@
 > tells you the cure.
 
 **In this chapter:**
+[Plain-English Jargon Translator](#plain-english-jargon-translator) ·
 [The 5 at a glance](#the-5-at-a-glance) ·
 [S — Single Responsibility](#s--single-responsibility-principle-srp) ·
 [O — Open/Closed](#o--openclosed-principle-ocp) ·
@@ -22,6 +22,26 @@
 [All five together](#all-five-together-one-screen-refactored) ·
 [SOLID → patterns map](#solid--design-patterns-map) ·
 [Criticism & balance](#criticism--balance)
+
+---
+
+## Plain-English Jargon Translator
+
+SOLID discussions often use architectural words that sound intimidating until you see what they mean in everyday Android code:
+
+| Term | Plain-English meaning | What it looks like on Android |
+|---|---|---|
+| **Instance vs Reference** | An **instance** is the real object in memory; a **reference** is the variable holding its address so you can call methods on it. | `private val repo: UserRepository` is a reference held by `UserViewModel` pointing to whatever `UserRepository` instance Hilt passed in. |
+| **Lifecycle & Configuration change** | The birth-to-death stages of a component, and device events (like screen rotation) that destroy and recreate `Activity` instances. | Storing network calls inside `Activity.onCreate()` breaks on rotation; keeping them in `ViewModel` + `Repository` survives rotation. |
+| **Contract / Interface** | A set of method signatures a type promises to support, acting as a plug socket between two layers. | `interface OrderReader { suspend fun getOrders(): List<Order> }` is a contract between UI state and data storage. |
+| **Abstraction** | Representing *what* an operation does (`PricingRule.priceFor(order)`) without exposing *how* any specific rule computes it. | `OrderViewModel` calls `calcTotal(orders)` without knowing how sale discounts or tax rules work internally. |
+| **Coupling & Cohesion** | **Coupling** is how glued together two classes are (want **low**); **cohesion** is how focused one class is on a single purpose (want **high**). | Splitting `ProfileActivity` into `UserApi`, `UserDao`, `CalculateDiscountUseCase`, and `ProfileViewModel` lowers coupling and raises cohesion. |
+| **Boilerplate** | Repetitive ceremony code you are forced to write even when your class doesn't need it. | Implementing empty `beforeTextChanged` and `onTextChanged` methods on `TextWatcher` just to use `afterTextChanged`. |
+| **Thread-safe** | Safe to access from multiple threads concurrently without race conditions or corrupted state. | Exposing `StateFlow` from a `ViewModel` while background coroutines fetch from `Repository` on `Dispatchers.IO`. |
+| **Callback** | A listener interface or lambda passed to another object so it can notify you when an event occurs. | `View.OnClickListener` (1 method, segregated) vs `Animator.AnimatorListener` (4 callback methods). |
+| **Precondition & Postcondition** | A **precondition** is what must be true *before* a method is called; a **postcondition** is what the method guarantees is true *after* it returns. | An `InputStream` subclass whose `read()` returns `0` instead of `-1` at end-of-stream causes caller loops (`while (read() != -1)`) to spin forever, breaking Liskov Substitution. |
+
+> 🧠 **Reframe:** You don't apply SOLID to make diagrams look pretty. You apply SOLID so that when product asks for a new payment method, a database migration, or a redesigned screen, **you only touch the one file responsible for that change**.
 
 ---
 
@@ -47,6 +67,8 @@ flowchart LR
 > **The connecting idea:** all five reduce **coupling** and raise **cohesion** — the
 > two quality measures from the [OOP chapter](01-oop-concepts.md#coupling--cohesion).
 
+> **Curiosity bridge:** Let's start with the principle that fixes the single most common anti-pattern in Android codebases: the 2,000-line God `Activity`.
+
 ---
 
 ## S — Single Responsibility Principle (SRP)
@@ -60,6 +82,10 @@ off by the sports desk, the legal team, *and* the ad department, every one of th
 force a rewrite — and they'll conflict. Give each its own page and each can change
 independently. SRP is about **who can force a change**, not about size.
 
+### Why it was designed this way (forcing constraint & invariant)
+- **The forcing constraint:** On Android, UI rendering is tied to the main thread and `Activity` rotation lifecycles, database schemas change with local migrations, backend JSON contracts evolve with server deploys, and business rules change with product experiments. When all four live in one `Activity`, a backend JSON change can break UI animations, and you cannot unit-test a 1-line discount formula without booting an Android emulator.
+- **The invariant:** **Every class owns exactly one axis of change (one stakeholder/concern); changing the database schema, HTTP format, business rule, or UI layout modifies only the single class dedicated to that concern.**
+
 ### What "one reason to change" really means
 Not "one method" — **one *actor* / one *concern*.** Ask: *who* would request a change
 to this class? If the answer is "the design team **and** the backend team **and** the
@@ -69,10 +95,13 @@ analytics team", it has three responsibilities.
 
 ```kotlin
 class ProfileActivity : AppCompatActivity() {
-    override fun onCreate(b: Bundle?) {
-        super.onCreate(b)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
 
         // 1. NETWORKING — changes if the API changes
+        // (On the main thread this immediately throws NetworkOnMainThreadException on API 11+;
+        // and even if wrapped in a background thread here, rotating the phone destroys the
+        // Activity and fires a duplicate request!)
         val json = URL("https://api.app.com/user").readText()
 
         // 2. PARSING — changes if the response shape changes
@@ -102,7 +131,11 @@ class UserApi(private val retrofit: Retrofit) {
 }
 
 // 2. Persistence
-class UserDao { suspend fun save(user: UserEntity) { /* Room */ } }
+@Dao
+interface UserDao {
+    @Insert
+    suspend fun save(user: UserEntity)
+}
 
 // 3. Data coordination (single source of truth)
 class UserRepository(private val api: UserApi, private val dao: UserDao) {
@@ -187,6 +220,8 @@ the word "and"**. If you can't, it has more than one responsibility.
 ### 📚 Learn more
 - Android architecture (SRP in practice): <https://developer.android.com/topic/architecture>
 
+> **Curiosity bridge:** SRP splits a God class so each piece has one job. But what happens when that single job is *"process payments"* or *"calculate shipping"* and product asks you to add a new payment method every sprint? How do you add new behavior without constantly editing and re-testing the class you just cleaned up? That brings us to the **Open/Closed Principle (OCP)**.
+
 ---
 
 ## O — Open/Closed Principle (OCP)
@@ -199,15 +234,19 @@ new behaviour by adding new code, not by editing working code.
 A **power strip.** To add a new device you plug it in — you don't rewire the strip.
 The strip is *closed* (you never open the casing) yet *open* (accepts new devices).
 
+### Why it was designed this way (forcing constraint & invariant)
+- **The forcing constraint:** Every time you open an existing, production-tested class (`PaymentProcessor`, `OkHttpClient`, `RecyclerView`) to add another branch to a `when` or `if/else` chain, you risk breaking already-working branches, invalidating existing unit tests, and creating Git merge conflicts with teammates adding other variants.
+- **The invariant:** **Along a known axis of variation, the orchestrating caller (`PaymentProcessor`) depends only on a stable contract (`interface PaymentMethod`); adding a new variant (`CryptoPayment`) is achieved purely by adding a new class, leaving the orchestrator's source file untouched.**
+
 ### ❌ Violation — the ever‑growing `when`
 
 ```kotlin
 class PaymentProcessor {
-    fun pay(method: String, amount: Double) {
+    fun pay(method: String, amountMinor: Long) {
         when (method) {
-            "card"   -> println("Card: $amount")
-            "upi"    -> println("UPI: $amount")
-            "wallet" -> println("Wallet: $amount")
+            "card"   -> println("Card: $amountMinor")
+            "upi"    -> println("UPI: $amountMinor")
+            "wallet" -> println("Wallet: $amountMinor")
             // Every new method = EDIT this class = risk breaking card/upi/wallet
         }
     }
@@ -220,16 +259,16 @@ Every new payment type forces you to **modify tested code** and re‑test everyt
 
 ```kotlin
 interface PaymentMethod {
-    fun pay(amount: Double)
+    fun pay(amountMinor: Long)
 }
 
-class CardPayment   : PaymentMethod { override fun pay(a: Double) = println("Card: $a") }
-class UpiPayment    : PaymentMethod { override fun pay(a: Double) = println("UPI: $a") }
-class CryptoPayment : PaymentMethod { override fun pay(a: Double) = println("Crypto: $a") }
+class CardPayment   : PaymentMethod { override fun pay(amountMinor: Long) = println("Card: $amountMinor") }
+class UpiPayment    : PaymentMethod { override fun pay(amountMinor: Long) = println("UPI: $amountMinor") }
+class CryptoPayment : PaymentMethod { override fun pay(amountMinor: Long) = println("Crypto: $amountMinor") }
 //   ↑ NEW type added without touching ANY existing class
 
 class PaymentProcessor {
-    fun pay(method: PaymentMethod, amount: Double) = method.pay(amount)  // never changes
+    fun pay(method: PaymentMethod, amountMinor: Long) = method.pay(amountMinor)  // never changes
 }
 ```
 
@@ -320,6 +359,8 @@ existing `when`**? Adding a file = OCP satisfied.
 - Strategy pattern (OCP's main tool): [05 · Strategy](05-behavioral-patterns.md#strategy)
 - <https://refactoring.guru/design-patterns/strategy>
 
+> **Curiosity bridge:** OCP works because the caller trusts that *any* new class implementing `PaymentMethod` or extending `RecyclerView.Adapter` will behave properly when plugged in. What happens when a subtype lies — claiming to be an `Adapter` or a `Bird`, but throwing an exception when called? That is the exact trap prevented by the **Liskov Substitution Principle (LSP)**.
+
 ---
 
 ## L — Liskov Substitution Principle (LSP)
@@ -334,6 +375,10 @@ hatchback, EV — and your plan still works: it steers, brakes, and carries lugg
 But if they hand you a **go‑kart** (technically drivable, no doors, no boot, illegal
 on highways), your plan breaks. It satisfies the *label* "vehicle" while violating
 the *contract* you relied on.
+
+### Why it was designed this way (forcing constraint & invariant)
+- **The forcing constraint:** Polymorphic callers (like `RecyclerView` driving an `Adapter`, or `ViewGroup` measuring child `View`s) invoke methods blindly through the base type reference without checking `if (adapter is ReadOnlyAdapter)`. If a subtype secretly tightens requirements, skips required side effects (like `setMeasuredDimension()`), or throws `UnsupportedOperationException`, the framework crashes at runtime.
+- **The invariant:** **Every subtype must honor the full behavioral contract of its supertype — accepting at least the same inputs (no stronger preconditions), guaranteeing at least the same outputs/side effects (no weaker postconditions), and never throwing unexpected exceptions.**
 
 ### ❌ Violation — the classic Penguin / Square problems
 
@@ -474,6 +519,8 @@ what your subtype does? If yes, the subtype broke the contract.
 ### 📚 Learn more
 - Kotlin collections (read‑only vs mutable): <https://kotlinlang.org/docs/collections-overview.html>
 
+> **Curiosity bridge:** Look back at why devs write LSP-breaking `TODO()` or `throw UnsupportedOperationException()` overrides in the first place: usually, an interface was so bloated that it forced their simple class to implement five methods it had no business having! That brings us directly to the **Interface Segregation Principle (ISP)**.
+
 ---
 
 ## I — Interface Segregation Principle (ISP)
@@ -486,6 +533,10 @@ small, focused interfaces over one fat one.
 A **hotel key card.** Your card opens your room and the gym — nothing else. Staff get
 different cards for housekeeping, the safe, and the server room. Nobody carries a
 master key they don't need. **Each role gets exactly the access it uses.**
+
+### Why it was designed this way (forcing constraint & invariant)
+- **The forcing constraint:** When a single fat interface (`MediaPlayer`, `AppRepository`, `TextWatcher`) bundles 10 methods across different roles, every implementer (including test fakes!) is forced to write dummy or throwing stubs for methods it doesn't support, and every read-only caller is coupled to write/admin method changes it never calls.
+- **The invariant:** **Interfaces are scoped to the narrowest cohesive role a caller actually needs (`Playable`, `OrderReader`, `OnClickListener`), so no implementation is forced to stub out unused methods and no caller can invoke operations outside its role.**
 
 ### ❌ Violation — the fat interface
 
@@ -539,9 +590,9 @@ class SmartVideoPlayer : Playable, Recordable, Castable {
 ```kotlin
 // ❌ Forced to implement 3 methods when you care about 1:
 editText.addTextChangedListener(object : TextWatcher {
-    override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}  // empty
-    override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}      // empty
-    override fun afterTextChanged(s: Editable?) { validate(s.toString()) }       // ← the one you want
+    override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) {}  // empty
+    override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {}     // empty
+    override fun afterTextChanged(text: Editable?) { validate(text.toString()) }                // ← the one you want
 })
 
 // ✅ Androidx KTX gives you a focused, single-purpose entry point:
@@ -656,6 +707,8 @@ empty methods — that's the cost ISP is trying to remove.
 - Kotlin functional (SAM) interfaces: <https://kotlinlang.org/docs/fun-interfaces.html>
 - Android KTX: <https://developer.android.com/kotlin/ktx>
 
+> **Curiosity bridge:** We now have focused classes (SRP), extensible contracts (OCP), honest subtypes (LSP), and lean role interfaces (ISP). One final question ties the whole architecture together: *who creates and wires the concrete database or network implementations into your `ViewModel` so high-level UI policy never depends on low-level I/O libraries?* Enter the **Dependency Inversion Principle (DIP)**.
+
 ---
 
 ## D — Dependency Inversion Principle (DIP)
@@ -669,6 +722,10 @@ abstractions.
 A **wall socket.** Your laptop (high‑level) doesn't wire directly into the power
 station (low‑level). Both conform to a **standard socket** (the abstraction). Swap
 the power source to solar and your laptop neither knows nor cares.
+
+### Why it was designed this way (forcing constraint & invariant)
+- **The forcing constraint:** High-level business and UI logic (`UserViewModel`, `CalculateTotalUseCase`) contains the rules that make your app unique, while low-level details (`Retrofit`, `Room`, `SharedPreferences`) are slow, device/network-dependent plumbing. If `UserViewModel` directly constructs `Retrofit.Builder()` or `Room.databaseBuilder()`, your core logic cannot compile or run in a fast JVM unit test without real network sockets and an Android `Context`.
+- **The invariant:** **High-level policy modules define and depend only on domain-owned abstractions (`interface UserRepository`); low-level data modules implement those abstractions from the outside, so all source-code dependencies point inward toward high-level policy.**
 
 ### ⚠️ DIP ≠ DI (an important distinction)
 - **DIP** is the *principle*: depend on abstractions.
@@ -684,6 +741,7 @@ class UserViewModel(context: Context) : ViewModel() {
     // Depends on CONCRETE Retrofit + Room classes:
     private val api = Retrofit.Builder()
         .baseUrl("https://api.app.com/")
+        .addConverterFactory(GsonConverterFactory.create())
         .build()
         .create(UserApi::class.java)
 
@@ -703,7 +761,7 @@ flowchart TD
     end
     subgraph After["✅ After: both depend on the abstraction"]
         VM2[UserViewModel] --> I["UserRepository<br/>(interface)"]
-        Impl["RetrofitUserRepository"] -.implements.-> I
+        Impl["DefaultUserRepository"] -.implements.-> I
     end
 ```
 
@@ -720,7 +778,7 @@ class UserViewModel(private val repo: UserRepository) : ViewModel() {
 
 // Low-level DETAIL depends on the abstraction (arrow inverted!).
 // @Inject constructor tells Hilt how to build it.
-class RetrofitUserRepository @Inject constructor(
+class DefaultUserRepository @Inject constructor(
     private val api: UserApi,
 ) : UserRepository {
     override suspend fun getUser(id: String) = api.fetch(id).toDomain()
@@ -749,6 +807,7 @@ object NetworkModule {
     @Provides @Singleton
     fun provideUserApi(): UserApi = Retrofit.Builder()
         .baseUrl("https://api.app.com/")
+        .addConverterFactory(GsonConverterFactory.create())
         .build()
         .create(UserApi::class.java)
 }
@@ -758,7 +817,7 @@ object NetworkModule {
 @InstallIn(SingletonComponent::class)
 abstract class RepositoryModule {
     @Binds
-    abstract fun bindUserRepository(impl: RetrofitUserRepository): UserRepository
+    abstract fun bindUserRepository(impl: DefaultUserRepository): UserRepository
 }
 
 // 3. The ViewModel receives the ABSTRACTION, never the implementation:
@@ -854,6 +913,8 @@ be compiled, read and tested without Retrofit or Room anywhere in sight.
 - Hilt: <https://developer.android.com/training/dependency-injection/hilt-android>
 - See [Dependency Injection](03-creational-patterns.md#dependency-injection)
 
+> **Curiosity bridge:** Seeing each principle in isolation is helpful, but in a real Android pull request, you apply all five at the same time. Let's take one messy `OrderActivity` that violates every letter of SOLID, refactor it, and trace a user action through both versions step by step.
+
 ---
 
 ## All five together: one screen refactored
@@ -862,9 +923,13 @@ be compiled, read and tested without Retrofit or Room anywhere in sight.
 
 ```kotlin
 class OrderActivity : AppCompatActivity() {
-    override fun onCreate(b: Bundle?) {
-        super.onCreate(b)
-        // S: networking + parsing + rules + persistence + UI in one class
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // S: networking + parsing + rules + persistence + UI in one class.
+        // Calling URL.readText() on the main thread crashes immediately with
+        // NetworkOnMainThreadException (API 11+); even if wrapped in a background
+        // thread inside Activity, rotating the phone destroys the Activity and
+        // fires a duplicate network request!
         val json = URL("https://api/orders").readText()
         val orders = Gson().fromJson(json, Array<Order>::class.java)
 
@@ -918,10 +983,14 @@ class CalculateTotalUseCase(                      // S
 @HiltViewModel
 class OrderViewModel @Inject constructor(
     private val reader: OrderReader,              // I: only needs reads → asks for reads
-    private val calcTotal: CalculateTotalUseCase, // D: depends on abstractions
+    private val calcTotal: CalculateTotalUseCase, // S: delegates pricing calculation to a dedicated use case
 ) : ViewModel() {
     private val _total = MutableStateFlow(0.0)
     val total: StateFlow<Double> = _total.asStateFlow()
+
+    init {
+        load()                                    // runs once per ViewModel lifetime (survives rotation!)
+    }
 
     fun load() = viewModelScope.launch {
         _total.value = calcTotal(reader.getOrders())
@@ -931,34 +1000,52 @@ class OrderViewModel @Inject constructor(
 // ---------- L: honours the Activity contract ----------
 @AndroidEntryPoint
 class OrderActivity : AppCompatActivity() {       // S: renders only
-    private val vm: OrderViewModel by viewModels()
-    /* observe vm.total and render */
+    private val viewModel: OrderViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)        // L: honours base lifecycle contract
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.total.collect { currentTotal ->
+                    findViewById<TextView>(R.id.total).text = currentTotal.toString()
+                }
+            }
+        }
+    }
 }
 ```
 
 ### The Hilt wiring that makes it real
 
 ```kotlin
+@Singleton
+class DefaultOrderRepository @Inject constructor(
+    private val api: OrderApi,
+) : OrderRepository {
+    override suspend fun getOrders(): List<Order> = api.fetchOrders()
+    override suspend fun submit(order: Order) = api.postOrder(order)
+}
+
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class OrderModule {
     @Binds abstract fun bindRepo(impl: DefaultOrderRepository): OrderRepository
 
-    // Expose the SAME instance through the narrow read-only port (ISP):
+    // Expose the SAME @Singleton instance through the narrow read-only port (ISP):
     @Binds abstract fun bindReader(repo: OrderRepository): OrderReader
 }
 
 @Module
 @InstallIn(SingletonComponent::class)
 object PricingModule {
-    @Provides fun provideRules(): Map<String, PricingRule> = mapOf(
+    @Provides fun provideRules(): Map<String, @JvmSuppressWildcards PricingRule> = mapOf(
         "normal" to NormalPricing(),
         "sale"   to SalePricing(),
     )
     @Provides fun provideFallback(): PricingRule = NormalPricing()
 
     @Provides fun provideCalcTotal(
-        rules: Map<String, PricingRule>,
+        rules: Map<String, @JvmSuppressWildcards PricingRule>,
         fallback: PricingRule,
     ) = CalculateTotalUseCase(rules, fallback)
 }
@@ -966,7 +1053,23 @@ object PricingModule {
 
 > **Why the wiring matters:** an interface you declare but never inject (a mistake
 > that's easy to make in "SOLID example" code) demonstrates nothing. `OrderReader` is
-> only real ISP because the ViewModel actually **asks for the narrow type**.
+> only real ISP because the ViewModel actually **asks for the narrow type**, and
+> `@Singleton` on `DefaultOrderRepository` guarantees `OrderRepository` and
+> `OrderReader` resolve to the exact same instance.
+
+### 🔍 Step-by-step execution trace: God Activity vs SOLID-refactored screen
+
+Let's trace what happens at runtime when the user opens the Orders screen with two items (`Order(type="normal", price=100.0)` and `Order(type="sale", price=200.0)`) and then rotates their phone:
+
+| Step | Event / Input | ❌ Before (`OrderActivity` God Class) | ✅ After (SOLID-Refactored Flow) | SOLID Principle Paying Off |
+|---:|---|---|---|---|
+| 1 | Screen launches (`onCreate`) | Calling `URL("...").readText()` on the main thread crashes immediately with `android.os.NetworkOnMainThreadException` (enforced since API 11); even if wrapped in a background thread inside `OrderActivity`, networking is tied to the dying UI lifecycle. | `OrderActivity` requests `viewModel`; `OrderViewModel.init` calls `load()` once, launching a coroutine in `viewModelScope`. | **S (SRP)**: `OrderActivity` only renders; `OrderViewModel` coordinates UI state. |
+| 2 | Fetch orders list | Hardcoded `URL("https://api/orders").readText()` + `Gson().fromJson(...)` inside `Activity`. | `OrderViewModel` calls `reader.getOrders()` on the narrow `OrderReader` interface; Hilt supplies `DefaultOrderRepository` (or a 3-line `FakeOrderReader` in unit tests). | **I (ISP) & D (DIP)**: ViewModel depends only on a read-only abstraction, never on URL/Gson/write methods. |
+| 3 | Compute price for `Order("normal", 100.0)` | Branches inside `when (it.type)` in `Activity` → `100.0`. | `CalculateTotalUseCase` looks up `rules["normal"]` → dispatches polymorphically to `NormalPricing.priceFor()` → `100.0`. | **S (SRP) & O (OCP)**: Pricing math lives in its own use case and pluggable `PricingRule` classes. |
+| 4 | Compute price for `Order("sale", 200.0)` | Branches inside `when (it.type)` in `Activity` → `200.0 * 0.9 = 180.0`. Sum = `280.0`. | `CalculateTotalUseCase` looks up `rules["sale"]` → dispatches to `SalePricing.priceFor()` → `180.0`. Sum = `280.0`. | **O (OCP) & L (LSP)**: Every `PricingRule` subtype honors `priceFor(order)` without surprise exceptions. |
+| 5 | Render total & rotate screen | If networking was wrapped in a background thread inside `OrderActivity`, rotating the phone destroys the `Activity` and fires a duplicate network request from scratch! | `_total.value = 280.0` emits via `StateFlow`. On screen rotation, `OrderViewModel` survives untouched and the new `OrderActivity` immediately renders `280.0`. | **S (SRP)**: Separating UI lifecycle (`Activity`) from state holder (`ViewModel`) survives Android configuration changes effortlessly. |
+
+> **Curiosity bridge:** Look closely at the classes we just created in that refactoring: `PricingRule` is the **Strategy** pattern, `OrderRepository` is the **Repository** pattern, `StateFlow` is the **Observer** pattern, and Hilt's `@Provides` is a **Factory** + **Dependency Injection**. Here is how every SOLID principle maps directly onto the patterns in the rest of this guide.
 
 ---
 
@@ -1015,12 +1118,11 @@ Being honest about SOLID (senior‑level nuance worth knowing):
 |--|-----------|--------------|-----------------|
 | **S** | Single Responsibility | "How many reasons would this class change?" | ViewModel / Repository / UseCase split |
 | **O** | Open/Closed | "Do I edit old code to add a feature?" | OkHttp `Interceptor` |
-| **L** | Liskov Substitution | "Can any subtype replace the base safely?" | `super.onCreate()` contract |
+| **L** | Liskov Substitution | "Can any subtype replace the base safely?" | `View.onMeasure()` / `InputStream` EOF contract |
 | **I** | Interface Segregation | "Am I writing empty methods?" | `TextWatcher` → `doAfterTextChanged` |
 | **D** | Dependency Inversion | "Am I depending on a concrete class?" | Hilt `@Binds` to an interface |
 
-➡️ Next: **[03 · Creational Patterns](03-creational-patterns.md)** — the first family
-of design patterns built on these foundations.
+➡️ Next: **[03 · Creational Patterns](03-creational-patterns.md)** — now that you know *why* we decouple interfaces from implementations (SOLID) and *how* objects interact in memory (OOP), a practical question remains: *somewhere in your app, somebody still has to call the constructor to create those objects.* Chapter 03 shows you the 8 Creational Patterns (`Singleton`, `Builder`, `Factory Method`, `Abstract Factory`, `Dependency Injection`, and more) that construct objects cleanly without re-coupling your code.
 
 ---
 
